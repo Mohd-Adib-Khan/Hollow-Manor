@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Zero-dependency UDP Room-Code Relay Server for Hollow Manor Co-Op.
+"""Zero-dependency UDP Room-Code Relay Server for Hollow Manor Co-Op (up to 4 players!).
 
-Forwards UDP packets between two players sharing a 4-character room code,
-working across home Wi-Fi NAT and mobile 4G/5G CGNAT with zero VPN apps.
+Forwards UDP packets between a Host (slot 0) and up to 3 Clients (slots 1..3)
+sharing a 4-character room code, working across Wi-Fi NAT and 4G/5G CGNAT.
 
-Usage:
-    python3 relay/relay_server.py [port]   # default UDP port: 54001
+Wire format:
+  RelayCreate  (20): [20, token:u32]
+  RelayCreated (21): [21, ok:u8, code:4B]
+  RelayJoin    (22): [22, code:4B, token:u32]
+  RelayJoined  (23): [23, ok:u8, code:4B, slot:u8]      (slot 0=host notified, 1..3=client)
+  RelayData    (24): [24, code:4B, slot:u8, inner...]   (host->relay: slot=0xFF bcast or 1..3 unicast;
+                                                         relay->host: slot=senderSlot 1..3;
+                                                         relay->client: slot=0)
 """
 
 from __future__ import annotations
@@ -26,8 +32,10 @@ PKT_RELAY_JOIN = 22
 PKT_RELAY_JOINED = 23
 PKT_RELAY_DATA = 24
 
-CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # unambiguous (no 0/O/1/I)
+MAX_CLIENTS = 3  # Host (0) + Clients (1..3) = 4 players total
+CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 ROOM_TTL_SEC = 900.0
+PEER_STALE_SEC = 18.0
 CLEANUP_INTERVAL_SEC = 30.0
 MAX_ROOMS = 500
 MAX_PACKET_BYTES = 1600
@@ -46,7 +54,7 @@ class Peer:
 class Room:
     code: str
     host: Peer
-    client: Optional[Peer] = None
+    clients: Dict[int, Peer] = field(default_factory=dict)  # slot (1..3) -> Peer
     last_active: float = field(default_factory=time.monotonic)
 
 
@@ -58,16 +66,10 @@ def make_code(existing: Dict[str, Room]) -> str:
     raise RuntimeError("No free room codes")
 
 
-def _read_sfml_u8(buf: bytes, off: int) -> Optional[Tuple[int, int]]:
-    if off + 1 > len(buf):
-        return None
-    return buf[off], off + 1
-
-
-def _read_sfml_u32(buf: bytes, off: int) -> Optional[Tuple[int, int]]:
+def _read_u32(buf: bytes, off: int) -> Optional[int]:
     if off + 4 > len(buf):
         return None
-    return struct.unpack_from(">I", buf, off)[0], off + 4
+    return struct.unpack_from(">I", buf, off)[0]
 
 
 def _make_relay_created(ok: bool, code: str) -> bytes:
@@ -75,9 +77,32 @@ def _make_relay_created(ok: bool, code: str) -> bytes:
     return struct.pack(">BB4s", PKT_RELAY_CREATED, 1 if ok else 0, cb)
 
 
-def _make_relay_joined(ok: bool, code: str) -> bytes:
+def _make_relay_joined(ok: bool, code: str, slot: int) -> bytes:
     cb = code.encode("ascii")[:4].ljust(4, b" ")
-    return struct.pack(">BB4s", PKT_RELAY_JOINED, 1 if ok else 0, cb)
+    return struct.pack(">BB4sB", PKT_RELAY_JOINED, 1 if ok else 0, cb, slot & 0xFF)
+
+
+def _find_or_assign_slot(room: Room, addr: Addr, tok: int, now: float) -> Optional[int]:
+    # 1) Reclaim matching token or same address
+    for slot, p in room.clients.items():
+        if (tok != 0 and p.token == tok) or p.addr == addr:
+            return slot
+    # 2) Free slot 1..MAX_CLIENTS
+    for slot in range(1, MAX_CLIENTS + 1):
+        if slot not in room.clients:
+            return slot
+    # 3) Reclaim stale slot (>18s silent)
+    for slot, p in room.clients.items():
+        if now - p.last_seen > PEER_STALE_SEC:
+            return slot
+    return None
+
+
+def _client_slot_by_addr(room: Room, addr: Addr) -> Optional[int]:
+    for slot, p in room.clients.items():
+        if p.addr == addr:
+            return slot
+    return None
 
 
 def run_server(port: int) -> None:
@@ -96,7 +121,7 @@ def run_server(port: int) -> None:
 
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)
-    print(f"[HollowManor Relay] Listening on UDP 0.0.0.0:{port}", flush=True)
+    print(f"[HollowManor Relay] Listening on UDP 0.0.0.0:{port} (max 4 players/room)", flush=True)
 
     while running:
         now = time.monotonic()
@@ -118,9 +143,7 @@ def run_server(port: int) -> None:
 
         pkt_type = data[0]
         if pkt_type == PKT_RELAY_CREATE:
-            tok_res = _read_sfml_u32(data, 1)
-            tok = tok_res[0] if tok_res else 0
-            # Reclaim existing room if host reconnects with same non-zero token
+            tok = _read_u32(data, 1) or 0
             existing_code = None
             if tok != 0:
                 for c, r in rooms.items():
@@ -145,43 +168,46 @@ def run_server(port: int) -> None:
             if len(data) < 5:
                 continue
             code = data[1:5].decode("ascii", errors="ignore").upper()
-            tok_res = _read_sfml_u32(data, 5)
-            tok = tok_res[0] if tok_res else 0
+            tok = _read_u32(data, 5) or 0
             room = rooms.get(code)
             if room is None:
-                sock.sendto(_make_relay_joined(False, code), addr)
+                sock.sendto(_make_relay_joined(False, code, 0), addr)
                 continue
-            # Allow reconnect if same token, same address, or client slot empty/stale (>15s)
-            slot_reclaimable = (
-                room.client is None
-                or (tok != 0 and room.client.token == tok)
-                or room.client.addr == addr
-                or (now - room.client.last_seen > 15.0)
-            )
-            if not slot_reclaimable:
-                sock.sendto(_make_relay_joined(False, code), addr)
+            slot = _find_or_assign_slot(room, addr, tok, now)
+            if slot is None:
+                sock.sendto(_make_relay_joined(False, code, 0), addr)
                 continue
-            room.client = Peer(addr=addr, token=tok, last_seen=now)
+            room.clients[slot] = Peer(addr=addr, token=tok, last_seen=now)
             room.last_active = now
-            sock.sendto(_make_relay_joined(True, code), addr)
-            sock.sendto(_make_relay_joined(True, code), room.host.addr)
-            print(f"[JOIN  ] {code} client={addr[0]}:{addr[1]}", flush=True)
+            sock.sendto(_make_relay_joined(True, code, slot), addr)
+            sock.sendto(_make_relay_joined(True, code, slot), room.host.addr)
+            print(f"[JOIN  ] {code} P{slot + 1} client={addr[0]}:{addr[1]}", flush=True)
 
         elif pkt_type == PKT_RELAY_DATA:
-            if len(data) < 6:
+            if len(data) < 7:
                 continue
             code = data[1:5].decode("ascii", errors="ignore").upper()
+            target_slot = data[5]
+            payload = data[6:]
             room = rooms.get(code)
             if room is None:
                 continue
             room.last_active = now
+
             if addr == room.host.addr:
                 room.host.last_seen = now
-                if room.client is not None:
-                    sock.sendto(data, room.client.addr)
-            elif room.client is not None and addr == room.client.addr:
-                room.client.last_seen = now
-                sock.sendto(data, room.host.addr)
+                out = struct.pack(">B4sB", PKT_RELAY_DATA, data[1:5], 0) + payload
+                if target_slot == 0xFF:
+                    for p in list(room.clients.values()):
+                        sock.sendto(out, p.addr)
+                elif target_slot in room.clients:
+                    sock.sendto(out, room.clients[target_slot].addr)
+            else:
+                sender_slot = _client_slot_by_addr(room, addr)
+                if sender_slot is not None:
+                    room.clients[sender_slot].last_seen = now
+                    out = struct.pack(">B4sB", PKT_RELAY_DATA, data[1:5], sender_slot) + payload
+                    sock.sendto(out, room.host.addr)
 
     sock.close()
     print("[HollowManor Relay] Stopped.", flush=True)
