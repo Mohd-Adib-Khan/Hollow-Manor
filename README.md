@@ -2,6 +2,15 @@
 
 2D haunted-house stealth-horror & tactical co-op game built in **C++20 + SFML 3.0.2** — single codebase targeting both **Linux Desktop** and **Android APK**.
 
+## Download Android APK
+Grab the latest `app-debug.apk` directly from the [GitHub Releases](https://github.com/Mohd-Adib-Khan/Hollow-Manor/releases/latest) page.
+
+To publish a new APK release automatically via GitHub Actions:
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
 ## Features
 - **Stealth & Lighting:** Raycasted enemy vision cones, dynamic lightmap (`sf::RenderTexture`), shadow light-gem (`SHADOW` / `DIM` / `LIT`), shootable lamps/candles to create darkness.
 - **Dead Bodies & Alarms:** Enemies spotting a corpse sprint to pull physical **Alarm Switches** (intercept them or press `E` to turn alarms off). Carry (`E`) and stash bodies in **Shadow Closets** (`+15G`) or deep shadow (`+10G`).

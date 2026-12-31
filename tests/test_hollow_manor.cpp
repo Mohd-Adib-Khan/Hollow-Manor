@@ -256,6 +256,22 @@ void testUdpCoopProtocolAndMtu() {
 
 } // namespace
 
+void testAlarmBlockDispatch() {
+    // Room 0: 6 eligible guards -> ceil(6/3) = 2 dispatched
+    // Room 1: 3 eligible guards -> ceil(3/3) = 1 dispatched
+    // Room 2: 2 eligible guards -> ceil(2/3) = 1 dispatched
+    // Room 3: 1 ineligible (already alerted) -> 0 dispatched
+    const std::vector<int> roomIds   = {0, 0, 0, 0, 0, 0,   1, 1, 1,   2, 2,   3};
+    const std::vector<bool> eligible = {1, 1, 1, 1, 1, 1,   1, 1, 1,   1, 1,   0};
+    const auto chosen = Dungeon::selectOneThirdPerBlock(roomIds, eligible);
+    check(chosen.size() == 4, "Alarm dispatches ceil(1/3) guards from EACH room/block (2+1+1+0=4)");
+
+    // Also verify room lookup matches generated Dungeon rooms
+    Dungeon d; Rng r(12345u); d.generate(1, r);
+    const int rIdx = d.findRoomIndex(d.rooms[0].centerWorld());
+    check(rIdx == 0, "Dungeon::findRoomIndex locates guard block/room accurately");
+}
+
 int main() {
     testHashBoundsAndNoOverflow();
     testCrossPlatformRngDeterminism();
@@ -263,6 +279,7 @@ int main() {
     testDungeonDeterminismAndInvariants();
     testBackstabAngleMath();
     testTouchControlsGeometry();
+    testAlarmBlockDispatch();
     testUdpCoopProtocolAndMtu();
     std::cout << "[ALL " << g_passed << " REGRESSION TESTS PASSED]\n";
     return 0;

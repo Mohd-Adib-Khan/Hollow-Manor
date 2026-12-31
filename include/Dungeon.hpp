@@ -219,6 +219,40 @@ public:
         setTile(stairsTile.x, stairsTile.y, TileType::StairsOpen);
     }
 
+    int findRoomIndex(const sf::Vector2f& worldPos) const {
+        const int tx = static_cast<int>(worldPos.x) / TILE_SIZE;
+        const int ty = static_cast<int>(worldPos.y) / TILE_SIZE;
+        for (std::size_t i = 0; i < rooms.size(); ++i) {
+            const Room& r = rooms[i];
+            if (tx >= r.x && tx < r.x + r.w && ty >= r.y && ty < r.y + r.h) {
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    }
+
+    // Returns indices of 1/3 of eligible guards in EACH room/block (min 1 per non-empty room)
+    static std::vector<std::size_t> selectOneThirdPerBlock(const std::vector<int>& roomIds,
+                                                           const std::vector<bool>& eligible) {
+        int maxRoom = -1;
+        for (int r : roomIds) maxRoom = std::max(maxRoom, r);
+        std::vector<std::size_t> chosen;
+        if (maxRoom < 0) return chosen;
+
+        for (int r = 0; r <= maxRoom; ++r) {
+            std::vector<std::size_t> inBlock;
+            for (std::size_t i = 0; i < roomIds.size(); ++i) {
+                if (roomIds[i] == r && eligible[i]) inBlock.push_back(i);
+            }
+            if (inBlock.empty()) continue;
+            const std::size_t take = std::max<std::size_t>(1, (inBlock.size() + 2) / 3); // ceil(n / 3)
+            for (std::size_t k = 0; k < take && k < inBlock.size(); ++k) {
+                chosen.push_back(inBlock[k]);
+            }
+        }
+        return chosen;
+    }
+
     static sf::Vector2f tileCenter(int tx, int ty) {
         return {(static_cast<float>(tx) + 0.5f) * TILE_SIZE,
                 (static_cast<float>(ty) + 0.5f) * TILE_SIZE};

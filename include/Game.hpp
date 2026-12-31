@@ -111,7 +111,11 @@ struct Enemy {
     bool enraged = false;
     bool investigating = false;
     bool runningToAlarm = false;
+    bool searchingAlarm = false;
     int targetAlarmIdx = -1;
+    float searchTimer = 0.f;
+    float searchStepTimer = 0.f;
+    sf::Vector2f alarmSitePos{};
     float facingAngle = 0.f;
     float suspicion = 0.f; // 0..1
     float visionRange = 175.f;
@@ -1324,6 +1328,36 @@ private:
         if (rng_.chance(0.32f)) spawnPickup(PickupKind::Ammo, c.pos, 1);
     }
 
+    // Dispatch 1/3 of unalerted guards in EACH room/block to investigate & search the alarm site!
+    void dispatchAlarmSearchers(const sf::Vector2f& alarmPos) {
+        std::vector<int> roomIds(enemies_.size(), -1);
+        std::vector<bool> eligible(enemies_.size(), false);
+        for (std::size_t i = 0; i < enemies_.size(); ++i) {
+            const Enemy& e = *enemies_[i];
+            if (e.kind == EnemyKind::Warden || e.alerted || e.runningToAlarm) continue;
+            roomIds[i] = dungeon_.findRoomIndex(e.pos);
+            eligible[i] = (roomIds[i] >= 0);
+        }
+        const auto chosen = Dungeon::selectOneThirdPerBlock(roomIds, eligible);
+        for (std::size_t idx : chosen) {
+            Enemy& e = *enemies_[idx];
+            e.searchingAlarm = true;
+            e.alarmSitePos = alarmPos;
+            e.investigating = true;
+            e.investigatePos = alarmPos;
+            e.investigateTimer = 14.f;
+            e.searchTimer = 8.5f;
+            e.searchStepTimer = 0.f;
+            e.suspicion = std::max(e.suspicion, 0.62f);
+            e.state = EntityState::Walk;
+            addFloat("SEARCHING!", e.pos + sf::Vector2f{0.f, -e.halfSize.y - 12.f}, {255, 206, 72}, 12);
+        }
+        if (!chosen.empty()) {
+            addFloat(std::to_string(chosen.size()) + " GUARDS RESPONDING",
+                     alarmPos + sf::Vector2f{0.f, -46.f}, {255, 198, 92}, 13);
+        }
+    }
+
     void emitSound(const sf::Vector2f& pos, float radius, bool visualRing, sf::Color col = {148, 224, 255}) {
         if (visualRing) soundRipples_.push_back({pos, 6.f, radius, 0.42f, 0.42f, col});
         for (auto& ep : enemies_) {
@@ -1419,6 +1453,8 @@ private:
                         for (auto& ep : enemies_) {
                             if (ep->kind != EnemyKind::Warden) {
                                 ep->runningToAlarm = false;
+                                ep->searchingAlarm = false;
+                                ep->searchTimer = 0.f;
                                 ep->targetAlarmIdx = -1;
                                 ep->alerted = false;
                                 ep->suspicion = 0.25f;
@@ -1712,7 +1748,8 @@ private:
                                 audio_.play(Sfx::AlarmBell, 90.f, 0.9f);
                                 shakePower_ = std::max(shakePower_, 11.f);
                                 addFloat("ALARM PULLED! LOCKDOWN!", panel.pos + sf::Vector2f{0.f, -28.f}, {255, 58, 52}, 18);
-                                emitSound(panel.pos, 380.f, true, {255, 58, 52});
+                                soundRipples_.push_back({panel.pos, 8.f, 380.f, 0.55f, 0.55f, {255, 58, 52}});
+                                dispatchAlarmSearchers(panel.pos);
                             } else {
                                 const sf::Vector2f nd = normalize(toAl);
                                 faceToward(std::atan2(nd.y, nd.x), 8.f);
@@ -1733,7 +1770,44 @@ private:
                         }
                     }
 
-                    if (!seesPlayer && e.investigating) {
+                    if (!seesPlayer && e.searchingAlarm) {
+                        const float distToAlarm = length(e.alarmSitePos - e.pos);
+                        if (distToAlarm > 110.f) {
+                            // March toward the alarm site with alert sweeping vision
+                            const sf::Vector2f toSite = normalize(e.alarmSitePos - e.pos);
+                            const float sweep = std::sin(e.animTime * 3.8f) * 0.42f;
+                            faceToward(std::atan2(toSite.y, toSite.x) + sweep, 5.5f);
+                            dungeon_.moveAndCollide(e.pos, e.halfSize, toSite * (e.speed * 0.92f) * dt);
+                        } else {
+                            // Reached alarm site -> sweep nearby floor spots actively searching for player!
+                            e.searchTimer -= dt;
+                            e.searchStepTimer -= dt;
+                            if (e.searchStepTimer <= 0.f) {
+                                e.searchStepTimer = rng_.rangeFloat(1.3f, 2.2f);
+                                const float ang = rng_.rangeFloat(0.f, 2.f * PI);
+                                const float r = rng_.rangeFloat(28.f, 108.f);
+                                const sf::Vector2f cand = e.alarmSitePos + sf::Vector2f{std::cos(ang) * r, std::sin(ang) * r};
+                                if (!isSolidTile(dungeon_.getTile(static_cast<int>(cand.x) / TILE_SIZE, static_cast<int>(cand.y) / TILE_SIZE))) {
+                                    e.investigatePos = cand;
+                                }
+                            }
+                            const sf::Vector2f toP = e.investigatePos - e.pos;
+                            if (length(toP) > 16.f) {
+                                const sf::Vector2f nd = normalize(toP);
+                                faceToward(std::atan2(nd.y, nd.x) + std::sin(e.animTime * 4.5f) * 0.35f, 5.2f);
+                                dungeon_.moveAndCollide(e.pos, e.halfSize, nd * (e.speed * 0.68f) * dt);
+                            } else {
+                                // Stand and scan left/right with vision cone!
+                                e.facingAngle += std::sin(e.animTime * 3.2f) * 1.9f * dt;
+                                e.facingLeft = std::cos(e.facingAngle) < -0.15f;
+                            }
+                            if (e.searchTimer <= 0.f) {
+                                e.searchingAlarm = false;
+                                e.investigating = false;
+                                e.suspicion = 0.25f;
+                            }
+                        }
+                    } else if (!seesPlayer && e.investigating) {
                         const sf::Vector2f toInv = normalize(e.investigatePos - e.pos);
                         if (length(toInv) > 0.1f) {
                             faceToward(std::atan2(toInv.y, toInv.x), 4.8f);
