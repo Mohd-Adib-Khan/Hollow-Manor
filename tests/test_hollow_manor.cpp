@@ -567,8 +567,8 @@ void testRoomCodeRelayProtocolLoopback() {
 
     // Verify default Playit.gg relay endpoint is baked into both PC and APK builds
     NetSession defNet;
-    check(defNet.relayHost == "sincerely-cached.tun.ply.gg" && defNet.relayPort == 27449,
-          "Default built-in relay points to sincerely-cached.tun.ply.gg:27449");
+    check(defNet.relayHost == "sincerely-humans.tun.ply.gg" && defNet.relayPort == 63520,
+          "Default built-in relay points to sincerely-humans.tun.ply.gg:63520");
 
     // Cleanly stop relay subprocess
     const int stopRc = std::system(

@@ -15,10 +15,10 @@
 namespace ec {
 
 #ifndef HM_DEFAULT_RELAY_HOST
-#define HM_DEFAULT_RELAY_HOST "sincerely-cached.tun.ply.gg"
+#define HM_DEFAULT_RELAY_HOST "sincerely-humans.tun.ply.gg"
 #endif
 #ifndef HM_DEFAULT_RELAY_PORT
-#define HM_DEFAULT_RELAY_PORT 27449
+#define HM_DEFAULT_RELAY_PORT 63520
 #endif
 
 inline constexpr unsigned short NET_PORT = 54000;
