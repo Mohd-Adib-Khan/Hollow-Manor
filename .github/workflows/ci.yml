@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies & SFML 3
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ libfreetype-dev libopenal-dev libflac-dev libvorbis-dev libgl1-mesa-dev libxrandr-dev libxcursor-dev libxi-dev libudev-dev
+          git clone --depth 1 --branch 3.0.2 https://github.com/SFML/SFML.git /tmp/SFML
+          cmake -S /tmp/SFML -B /tmp/sfml-build -DSFML_BUILD_EXAMPLES=OFF -DSFML_BUILD_TEST_SUITE=OFF -DCMAKE_INSTALL_PREFIX=/usr/local
+          cmake --build /tmp/sfml-build -j
+          sudo cmake --install /tmp/sfml-build
+          sudo ldconfig
+      - name: Build & run regression tests (ASan + UBSan)
+        run: |
+          cmake -S . -B build -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build build -j
+          ctest --test-dir build --output-on-failure
