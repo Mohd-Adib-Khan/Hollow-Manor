@@ -42,6 +42,7 @@ enum class GameMode : std::uint8_t {
     Playing,
     LevelUp,
     Shop,
+    TouchLayout,
     Paused,
     GameOver
 };

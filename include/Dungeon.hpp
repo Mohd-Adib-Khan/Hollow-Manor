@@ -231,23 +231,36 @@ public:
         return -1;
     }
 
-    // Returns indices of 1/3 of eligible guards in EACH room/block (min 1 per non-empty room)
+    // Returns indices of partial responders from EACH room/block (ceil(n/3), min 1)
+    // PLUS a subset (ceil(n/4), min 1) of hallway/other-region guards (roomId == -1)
     static std::vector<std::size_t> selectOneThirdPerBlock(const std::vector<int>& roomIds,
                                                            const std::vector<bool>& eligible) {
         int maxRoom = -1;
         for (int r : roomIds) maxRoom = std::max(maxRoom, r);
         std::vector<std::size_t> chosen;
-        if (maxRoom < 0) return chosen;
 
+        // 1) Each numbered room/block sends ceil(1/3) of eligible guards
         for (int r = 0; r <= maxRoom; ++r) {
             std::vector<std::size_t> inBlock;
             for (std::size_t i = 0; i < roomIds.size(); ++i) {
                 if (roomIds[i] == r && eligible[i]) inBlock.push_back(i);
             }
             if (inBlock.empty()) continue;
-            const std::size_t take = std::max<std::size_t>(1, (inBlock.size() + 2) / 3); // ceil(n / 3)
+            const std::size_t take = std::max<std::size_t>(1, (inBlock.size() + 2) / 3);
             for (std::size_t k = 0; k < take && k < inBlock.size(); ++k) {
                 chosen.push_back(inBlock[k]);
+            }
+        }
+
+        // 2) Hallway / outer-region guards (roomId == -1) send ceil(1/4), never all
+        std::vector<std::size_t> outer;
+        for (std::size_t i = 0; i < roomIds.size(); ++i) {
+            if (roomIds[i] < 0 && eligible[i]) outer.push_back(i);
+        }
+        if (!outer.empty()) {
+            const std::size_t take = std::max<std::size_t>(1, (outer.size() + 3) / 4);
+            for (std::size_t k = 0; k < take && k < outer.size(); ++k) {
+                chosen.push_back(outer[k]);
             }
         }
         return chosen;

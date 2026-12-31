@@ -163,6 +163,16 @@ void testTouchControlsGeometry() {
     const auto btns = TouchControls::buttons();
     assert(tc.handleTouchBegin(3, btns[static_cast<std::size_t>(TouchBtn::Knife)].center, out));
     check(out.knife, "Touch KNIFE button triggers knife input");
+
+    // Aim circle resize clamps cleanly (64..140 px) & drag placement works
+    tc.setAimRadius(200.f);
+    check(tc.aimRadius() == 140.f, "Aim circle size clamps to max 140px");
+    tc.setAimRadius(10.f);
+    check(tc.aimRadius() == 64.f, "Aim circle size clamps to min 64px");
+    tc.resetLayout();
+    check(tc.beginEditDrag({1032.f, 520.f}), "Layout editor grabs Aim circle for drag repositioning");
+    tc.moveEditDrag({960.f, 480.f});
+    tc.endEditDrag();
 }
 
 void testUdpCoopProtocolAndMtu() {
@@ -257,14 +267,15 @@ void testUdpCoopProtocolAndMtu() {
 } // namespace
 
 void testAlarmBlockDispatch() {
-    // Room 0: 6 eligible guards -> ceil(6/3) = 2 dispatched
-    // Room 1: 3 eligible guards -> ceil(3/3) = 1 dispatched
-    // Room 2: 2 eligible guards -> ceil(2/3) = 1 dispatched
-    // Room 3: 1 ineligible (already alerted) -> 0 dispatched
-    const std::vector<int> roomIds   = {0, 0, 0, 0, 0, 0,   1, 1, 1,   2, 2,   3};
-    const std::vector<bool> eligible = {1, 1, 1, 1, 1, 1,   1, 1, 1,   1, 1,   0};
+    // Room 0: 6 eligible -> ceil(6/3)=2
+    // Room 1: 3 eligible -> ceil(3/3)=1
+    // Room 2: 2 eligible -> ceil(2/3)=1
+    // Room 3: 1 ineligible -> 0
+    // Corridor/other region (-1): 5 eligible -> ceil(5/4)=2
+    const std::vector<int> roomIds   = {0, 0, 0, 0, 0, 0,   1, 1, 1,   2, 2,   3,   -1, -1, -1, -1, -1};
+    const std::vector<bool> eligible = {1, 1, 1, 1, 1, 1,   1, 1, 1,   1, 1,   0,    1,  1,  1,  1,  1};
     const auto chosen = Dungeon::selectOneThirdPerBlock(roomIds, eligible);
-    check(chosen.size() == 4, "Alarm dispatches ceil(1/3) guards from EACH room/block (2+1+1+0=4)");
+    check(chosen.size() == 6, "Alarm dispatches partial guards from rooms AND outer corridors (2+1+1+0+2=6)");
 
     // Also verify room lookup matches generated Dungeon rooms
     Dungeon d; Rng r(12345u); d.generate(1, r);

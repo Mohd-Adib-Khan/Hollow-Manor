@@ -363,6 +363,8 @@ private:
     std::vector<sf::FloatRect> shopCardRects_;
     std::vector<sf::FloatRect> menuBtnRects_;
     std::vector<sf::FloatRect> pauseBtnRects_;
+    std::vector<sf::FloatRect> layoutBtnRects_;
+    bool mouseLayoutDrag_ = false;
     sf::FloatRect hudPauseRect_{{WIN_W - 238.f, 16.f}, {44.f, 44.f}};
     int menuIndex_ = 0;
     int menuSubPage_ = 0; // 0=Main, 1=Controls, 2=ArmoryInfo, 3=HostLobby, 4=JoinLobby
@@ -639,6 +641,8 @@ private:
                     } else {
                         touch_.handleTouchBegin(tb->finger, mp, pendingTouch_);
                     }
+                } else if (mode_ == GameMode::TouchLayout) {
+                    if (!handleLayoutClick(mp)) touch_.beginEditDrag(mp);
                 } else if (mode_ == GameMode::Paused) {
                     for (std::size_t i = 0; i < pauseBtnRects_.size(); ++i) {
                         if (pauseBtnRects_[i].contains(mp)) { activatePauseItem(static_cast<int>(i)); break; }
@@ -657,11 +661,28 @@ private:
                     requestCoopRestart();
                 }
             } else if (const auto* tm = event->getIf<sf::Event::TouchMoved>()) {
-                touch_.handleTouchMove(tm->finger, window_.mapPixelToCoords(tm->position, uiView_));
+                const sf::Vector2f mp = window_.mapPixelToCoords(tm->position, uiView_);
+                if (mode_ == GameMode::TouchLayout) touch_.moveEditDrag(mp);
+                else touch_.handleTouchMove(tm->finger, mp);
             } else if (const auto* te = event->getIf<sf::Event::TouchEnded>()) {
-                touch_.handleTouchEnd(te->finger);
+                if (mode_ == GameMode::TouchLayout) touch_.endEditDrag();
+                else touch_.handleTouchEnd(te->finger);
+            } else if (const auto* mm = event->getIf<sf::Event::MouseMoved>()) {
+                if (mode_ == GameMode::TouchLayout && mouseLayoutDrag_) {
+                    touch_.moveEditDrag(window_.mapPixelToCoords(mm->position, uiView_));
+                }
+            } else if (const auto* mr = event->getIf<sf::Event::MouseButtonReleased>()) {
+                if (mr->button == sf::Mouse::Button::Left && mouseLayoutDrag_) {
+                    mouseLayoutDrag_ = false;
+                    touch_.endEditDrag();
+                }
             } else if (const auto* mb = event->getIf<sf::Event::MouseButtonPressed>()) {
-                if (mode_ == GameMode::Title && mb->button == sf::Mouse::Button::Left) {
+                if (mode_ == GameMode::TouchLayout && mb->button == sf::Mouse::Button::Left) {
+                    const sf::Vector2f mp = window_.mapPixelToCoords(mb->position, uiView_);
+                    if (!handleLayoutClick(mp)) {
+                        mouseLayoutDrag_ = touch_.beginEditDrag(mp);
+                    }
+                } else if (mode_ == GameMode::Title && mb->button == sf::Mouse::Button::Left) {
                     handleTitleClick(window_.mapPixelToCoords(mb->position, uiView_));
                 } else if (mode_ == GameMode::Playing && mb->button == sf::Mouse::Button::Left &&
                            hudPauseRect_.contains(window_.mapPixelToCoords(mb->position, uiView_))) {
@@ -1336,7 +1357,7 @@ private:
             const Enemy& e = *enemies_[i];
             if (e.kind == EnemyKind::Warden || e.alerted || e.runningToAlarm) continue;
             roomIds[i] = dungeon_.findRoomIndex(e.pos);
-            eligible[i] = (roomIds[i] >= 0);
+            eligible[i] = true; // Includes BOTH other rooms (1/3 each) AND hallway/outer regions (1/4)!
         }
         const auto chosen = Dungeon::selectOneThirdPerBlock(roomIds, eligible);
         for (std::size_t idx : chosen) {
@@ -2354,6 +2375,7 @@ private:
         if (mode_ == GameMode::Title) drawTitleOverlay();
         else if (mode_ == GameMode::LevelUp) drawLevelUpOverlay();
         else if (mode_ == GameMode::Shop) drawShopOverlay();
+        else if (mode_ == GameMode::TouchLayout) drawTouchLayoutOverlay();
         else if (mode_ == GameMode::Paused) drawPausedOverlay();
         else if (mode_ == GameMode::GameOver) drawGameOverOverlay();
 
@@ -4677,15 +4699,83 @@ private:
         audio_.play(Sfx::Swap, 48.f);
     }
 
+    bool handleLayoutClick(const sf::Vector2f& mp) {
+        if (layoutBtnRects_.size() < 4) return false;
+        if (layoutBtnRects_[0].contains(mp)) {
+            touch_.setAimRadius(touch_.aimRadius() - 10.f);
+            audio_.play(Sfx::Swap, 42.f, 0.9f, false);
+            return true;
+        }
+        if (layoutBtnRects_[1].contains(mp)) {
+            touch_.setAimRadius(touch_.aimRadius() + 10.f);
+            audio_.play(Sfx::Swap, 42.f, 1.15f, false);
+            return true;
+        }
+        if (layoutBtnRects_[2].contains(mp)) {
+            touch_.resetLayout();
+            audio_.play(Sfx::Swap, 48.f, 1.f, false);
+            return true;
+        }
+        if (layoutBtnRects_[3].contains(mp)) {
+            (void)touch_.saveLayout();
+            mouseLayoutDrag_ = false;
+            touch_.endEditDrag();
+            audio_.play(Sfx::Buy, 60.f, 1.1f, false);
+            mode_ = GameMode::Playing;
+            return true;
+        }
+        return false;
+    }
+
+    void drawTouchLayoutOverlay() {
+        sf::RectangleShape dim({static_cast<float>(WIN_W), static_cast<float>(WIN_H)});
+        dim.setFillColor({8, 10, 18, 175});
+        window_.draw(dim);
+
+        // Top toolbar: AIM -, AIM +, RESET, SAVE
+        sf::RectangleShape bar({WIN_W - 80.f, 62.f});
+        bar.setPosition({40.f, 14.f});
+        bar.setFillColor({18, 20, 32, 240});
+        bar.setOutlineThickness(2.f);
+        bar.setOutlineColor({118, 242, 255});
+        window_.draw(bar);
+
+        drawUiText("DRAG CONTROLS TO FIT YOUR HANDS  ·  AIM: " +
+                   std::to_string(static_cast<int>(touch_.aimRadius())) + "px",
+                   {330.f, 45.f}, {255, 232, 152}, 15, true);
+
+        layoutBtnRects_.clear();
+        const char* labels[] = {"AIM -", "AIM +", "RESET", "SAVE"};
+        const float xs[] = {640.f, 756.f, 890.f, 1044.f};
+        const float ws[] = {104.f, 104.f, 132.f, 156.f};
+        const sf::Color cols[] = {{255, 198, 92}, {255, 198, 92}, {255, 118, 96}, {96, 255, 196}};
+        for (int i = 0; i < 4; ++i) {
+            sf::FloatRect r{{xs[i], 24.f}, {ws[i], 42.f}};
+            layoutBtnRects_.push_back(r);
+            sf::RectangleShape b(r.size);
+            b.setPosition(r.position);
+            b.setFillColor({32, 34, 52, 245});
+            b.setOutlineThickness(2.f);
+            b.setOutlineColor(cols[i]);
+            window_.draw(b);
+            drawUiText(labels[i], {xs[i] + ws[i] * 0.5f, 45.f}, cols[i], 15, true);
+        }
+
+        touch_.draw(window_, assets_.hasFont ? &assets_.font : nullptr, true);
+    }
+
     void activatePauseItem(int idx) {
         if (idx == 0) {
             mode_ = GameMode::Playing;
             audio_.play(Sfx::Swap, 44.f);
         } else if (idx == 1) {
-            requestCoopRestart();
+            mode_ = GameMode::TouchLayout;
+            audio_.play(Sfx::Swap, 48.f);
         } else if (idx == 2) {
-            goToMainMenu();
+            requestCoopRestart();
         } else if (idx == 3) {
+            goToMainMenu();
+        } else if (idx == 4) {
             window_.close();
         }
     }
@@ -4694,14 +4784,14 @@ private:
         sf::RectangleShape dim({static_cast<float>(WIN_W), static_cast<float>(WIN_H)});
         dim.setFillColor({8, 8, 16, 188});
         window_.draw(dim);
-        drawUiText("PAUSED", {WIN_W * 0.5f, 196.f}, {255, 224, 128}, 46, true);
+        drawUiText("PAUSED", {WIN_W * 0.5f, 168.f}, {255, 224, 128}, 46, true);
 
-        const char* labels[] = {"RESUME", "RESTART RUN", "MAIN MENU", "QUIT"};
+        const char* labels[] = {"RESUME", "CONTROLS LAYOUT", "RESTART RUN", "MAIN MENU", "QUIT"};
         pauseBtnRects_.clear();
         const sf::Vector2f mp = window_.mapPixelToCoords(sf::Mouse::getPosition(window_), uiView_);
-        const float bw = 290.f, bh = 52.f, sx = (WIN_W - bw) * 0.5f, sy = 276.f, gap = 16.f;
+        const float bw = 300.f, bh = 48.f, sx = (WIN_W - bw) * 0.5f, sy = 236.f, gap = 14.f;
 
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 5; ++i) {
             const float y = sy + i * (bh + gap);
             sf::FloatRect r{{sx, y}, {bw, bh}};
             pauseBtnRects_.push_back(r);
@@ -4710,12 +4800,13 @@ private:
             btn.setPosition({sx, y});
             btn.setFillColor(hov ? sf::Color{44, 42, 66, 244} : sf::Color{20, 20, 32, 232});
             btn.setOutlineThickness(hov ? 3.f : 2.f);
-            btn.setOutlineColor(i == 2 ? sf::Color{255, 214, 72}
+            btn.setOutlineColor(i == 1 ? sf::Color{96, 248, 198}
+                              : i == 3 ? sf::Color{255, 214, 72}
                               : hov ? sf::Color{118, 248, 224}
                                     : sf::Color{96, 92, 118});
             window_.draw(btn);
             drawUiText(labels[i], {WIN_W * 0.5f, y + bh * 0.5f},
-                       hov ? sf::Color{255, 244, 198} : sf::Color{224, 228, 240}, 20, true);
+                       hov ? sf::Color{255, 244, 198} : sf::Color{224, 228, 240}, 19, true);
         }
         drawUiText("ESC/P: Resume  ·  R: Restart  ·  Backspace: Main Menu", {WIN_W * 0.5f, 592.f}, {168, 178, 198}, 14, true);
     }

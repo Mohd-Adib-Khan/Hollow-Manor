@@ -2,9 +2,11 @@
 
 #include "Types.hpp"
 #include <SFML/Graphics.hpp>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <fstream>
 
 namespace ec {
 
@@ -44,10 +46,10 @@ struct TouchButtonDef {
     sf::Color color;
 };
 
-// Mini Militia–style floating twin-stick controls:
-// - Left half drag  = Move joystick
-// - Right half drag = Aim 360°; pull past 55% radius to FIRE!
-// - Compact outer arc of tactical buttons
+// PUBG-style customizable floating twin-stick controls:
+// - Drag & save ANY button or stick position to match your hand placement!
+// - Adjustable Aim+Fire circle radius (64..140 px)!
+// - Pull right stick past 55% to auto-fire!
 class TouchControls {
 public:
     static bool enabled() {
@@ -58,7 +60,12 @@ public:
 #endif
     }
 
-    static std::array<TouchButtonDef, static_cast<std::size_t>(TouchBtn::Count)> buttons() {
+    TouchControls() {
+        resetLayout();
+        loadLayout();
+    }
+
+    static std::array<TouchButtonDef, static_cast<std::size_t>(TouchBtn::Count)> defaultButtons() {
         return {{
             {TouchBtn::Knife,    "KNIFE", {1206.f, 578.f}, 36.f, {92, 248, 224}},
             {TouchBtn::Bomb,     "BOMB",  {1206.f, 488.f}, 33.f, {255, 128, 68}},
@@ -71,18 +78,89 @@ public:
         }};
     }
 
+    // Current user-customized buttons (compatible with tests & gameplay)
+    const std::array<TouchButtonDef, static_cast<std::size_t>(TouchBtn::Count)>& getButtons() const {
+        return buttons_;
+    }
+
+    static std::array<TouchButtonDef, static_cast<std::size_t>(TouchBtn::Count)> buttons() {
+        return defaultButtons();
+    }
+
+    void resetLayout() {
+        buttons_ = defaultButtons();
+        moveRestPos_ = {140.f, 556.f};
+        aimRestPos_ = {1032.f, 520.f};
+        aimRadius_ = 94.f;
+    }
+
+    float aimRadius() const { return aimRadius_; }
+    void setAimRadius(float r) { aimRadius_ = std::clamp(r, 64.f, 140.f); }
+
+    bool saveLayout(const char* path = "hud_layout.cfg") const {
+        std::ofstream f(path);
+        if (!f) return false;
+        f << aimRadius_ << " " << moveRestPos_.x << " " << moveRestPos_.y << " "
+          << aimRestPos_.x << " " << aimRestPos_.y << "\n";
+        for (const auto& b : buttons_) {
+            f << b.center.x << " " << b.center.y << "\n";
+        }
+        return true;
+    }
+
+    bool loadLayout(const char* path = "hud_layout.cfg") {
+        std::ifstream f(path);
+        if (!f) return false;
+        float r = 94.f, mx = 140.f, my = 556.f, ax = 1032.f, ay = 520.f;
+        if (!(f >> r >> mx >> my >> ax >> ay)) return false;
+        setAimRadius(r);
+        moveRestPos_ = {std::clamp(mx, 70.f, WIN_W - 70.f), std::clamp(my, 70.f, WIN_H - 70.f)};
+        aimRestPos_ = {std::clamp(ax, 120.f, WIN_W - 120.f), std::clamp(ay, 120.f, WIN_H - 120.f)};
+        for (auto& b : buttons_) {
+            float bx = b.center.x, by = b.center.y;
+            if (f >> bx >> by) {
+                b.center = {std::clamp(bx, 40.f, WIN_W - 40.f), std::clamp(by, 40.f, WIN_H - 40.f)};
+            }
+        }
+        return true;
+    }
+
     void reset() {
         moveFinger_ = -1;
         aimFinger_ = -1;
+        editItem_ = -1;
         moveStick_ = {0.f, 0.f};
         aimStick_ = {0.f, 0.f};
         aimFire_ = false;
         sneakToggle_ = false;
     }
 
+    // ---- Layout Editor dragging (items 0..7=buttons, 8=MoveStick, 9=AimStick) ----
+    bool beginEditDrag(const sf::Vector2f& uiPos) {
+        for (std::size_t i = 0; i < buttons_.size(); ++i) {
+            if (distSq(uiPos, buttons_[i].center) <= (buttons_[i].radius + 8.f) * (buttons_[i].radius + 8.f)) {
+                editItem_ = static_cast<int>(i);
+                return true;
+            }
+        }
+        if (distSq(uiPos, moveRestPos_) <= 72.f * 72.f) { editItem_ = 8; return true; }
+        if (distSq(uiPos, aimRestPos_) <= (aimRadius_ + 8.f) * (aimRadius_ + 8.f)) { editItem_ = 9; return true; }
+        return false;
+    }
+
+    void moveEditDrag(const sf::Vector2f& uiPos) {
+        if (editItem_ < 0) return;
+        const sf::Vector2f clamped{std::clamp(uiPos.x, 42.f, WIN_W - 42.f), std::clamp(uiPos.y, 92.f, WIN_H - 42.f)};
+        if (editItem_ < 8) buttons_[static_cast<std::size_t>(editItem_)].center = clamped;
+        else if (editItem_ == 8) moveRestPos_ = clamped;
+        else if (editItem_ == 9) aimRestPos_ = clamped;
+    }
+
+    void endEditDrag() { editItem_ = -1; }
+
+    // ---- Gameplay Multi-Touch Handling ----
     bool handleTouchBegin(unsigned int finger, const sf::Vector2f& uiPos, InputState& out) {
-        const auto btns = buttons();
-        for (const auto& b : btns) {
+        for (const auto& b : buttons_) {
             if (distSq(uiPos, b.center) <= (b.radius + 6.f) * (b.radius + 6.f)) {
                 switch (b.id) {
                     case TouchBtn::Knife:    out.knife = true; break;
@@ -99,15 +177,12 @@ public:
             }
         }
 
-        // Left half of screen -> floating Move Joystick
         if (uiPos.x < WIN_W * 0.48f && moveFinger_ < 0) {
             moveFinger_ = static_cast<int>(finger);
             moveOrigin_ = uiPos;
             moveStick_ = {0.f, 0.f};
             return true;
         }
-
-        // Right half of screen -> Mini Militia floating Aim + Fire stick!
         if (uiPos.x >= WIN_W * 0.48f && uiPos.y > 170.f && aimFinger_ < 0) {
             aimFinger_ = static_cast<int>(finger);
             aimOrigin_ = uiPos;
@@ -126,7 +201,7 @@ public:
             moveStick_ = (d < 6.f) ? sf::Vector2f{0.f, 0.f} : (delta / d) * std::min(1.f, d / maxR);
         } else if (static_cast<int>(finger) == aimFinger_) {
             const sf::Vector2f delta = uiPos - aimOrigin_;
-            const float maxR = 96.f;
+            const float maxR = aimRadius_ + 2.f;
             const float d = length(delta);
             if (d < 6.f) {
                 aimStick_ = {0.f, 0.f};
@@ -136,7 +211,6 @@ public:
                 aimStick_ = (delta / d) * mag;
                 aimDir_ = delta / d;
                 hasAim_ = true;
-                // Mini Militia feel: pull past 55% of stick to pull the trigger!
                 aimFire_ = (mag >= 0.55f);
             }
         }
@@ -159,35 +233,31 @@ public:
     bool wantsFire() const { return aimFire_; }
     bool isSneaking() const { return sneakToggle_; }
 
-    void draw(sf::RenderWindow& window, const sf::Font* font) const {
-        // Left Move Stick
-        const sf::Vector2f mBase = (moveFinger_ >= 0) ? moveOrigin_ : sf::Vector2f{140.f, 556.f};
+    void draw(sf::RenderWindow& window, const sf::Font* font, bool editMode = false) const {
+        const sf::Vector2f mBase = (!editMode && moveFinger_ >= 0) ? moveOrigin_ : moveRestPos_;
         const sf::Vector2f mKnob = mBase + moveStick_ * 46.f;
-        drawStick(window, mBase, mKnob, {118, 242, 255}, "MOVE", font, false);
+        drawStick(window, mBase, mKnob, {118, 242, 255}, "MOVE", font, false, 64.f);
 
-        // Right Aim + Fire Stick (larger Mini Militia circle, glows amber/red when firing!)
-        const sf::Vector2f aBase = (aimFinger_ >= 0) ? aimOrigin_ : sf::Vector2f{1032.f, 520.f};
-        const sf::Vector2f aKnob = aBase + aimStick_ * 72.f;
+        const sf::Vector2f aBase = (!editMode && aimFinger_ >= 0) ? aimOrigin_ : aimRestPos_;
+        const sf::Vector2f aKnob = aBase + aimStick_ * (aimRadius_ * 0.76f);
         const sf::Color aCol = aimFire_ ? sf::Color{255, 118, 68} : sf::Color{255, 224, 112};
-        drawStick(window, aBase, aKnob, aCol, aimFire_ ? "FIRE!" : "AIM", font, true);
+        drawStick(window, aBase, aKnob, aCol, aimFire_ ? "FIRE!" : "AIM", font, true, aimRadius_);
 
-        // Outer tactical action buttons
-        const auto btns = buttons();
-        for (const auto& b : btns) {
+        for (const auto& b : buttons_) {
             const bool active = (b.id == TouchBtn::Sneak && sneakToggle_);
             sf::CircleShape c(b.radius);
             c.setOrigin({b.radius, b.radius});
             c.setPosition(b.center);
             c.setFillColor(active
                 ? sf::Color{b.color.r, b.color.g, b.color.b, 155}
-                : sf::Color{18, 20, 30, 128});
-            c.setOutlineThickness(2.2f);
-            c.setOutlineColor({b.color.r, b.color.g, b.color.b, 195});
+                : sf::Color{18, 20, 30, static_cast<std::uint8_t>(editMode ? 180 : 128)});
+            c.setOutlineThickness(editMode ? 3.f : 2.2f);
+            c.setOutlineColor({b.color.r, b.color.g, b.color.b, static_cast<std::uint8_t>(editMode ? 255 : 195)});
             window.draw(c);
 
             if (font) {
                 sf::Text txt(*font, b.label, 11);
-                txt.setFillColor({255, 252, 246, 230});
+                txt.setFillColor({255, 252, 246, 235});
                 const auto lb = txt.getLocalBounds();
                 txt.setOrigin({lb.position.x + lb.size.x * 0.5f, lb.position.y + lb.size.y * 0.5f});
                 txt.setPosition(b.center);
@@ -197,10 +267,15 @@ public:
     }
 
 private:
+    std::array<TouchButtonDef, static_cast<std::size_t>(TouchBtn::Count)> buttons_{};
+    sf::Vector2f moveRestPos_{140.f, 556.f};
+    sf::Vector2f aimRestPos_{1032.f, 520.f};
+    float aimRadius_ = 94.f;
     int moveFinger_ = -1;
     int aimFinger_ = -1;
+    int editItem_ = -1;
     sf::Vector2f moveOrigin_{140.f, 556.f};
-    sf::Vector2f aimOrigin_{1054.f, 526.f};
+    sf::Vector2f aimOrigin_{1032.f, 520.f};
     sf::Vector2f moveStick_{0.f, 0.f};
     sf::Vector2f aimStick_{0.f, 0.f};
     sf::Vector2f aimDir_{1.f, 0.f};
@@ -210,9 +285,8 @@ private:
 
     static void drawStick(sf::RenderWindow& window, const sf::Vector2f& base,
                           const sf::Vector2f& knob, sf::Color col,
-                          const char* label, const sf::Font* font, bool showFireRing) {
-        const float outerR = showFireRing ? 94.f : 64.f;
-        const float thumbR = showFireRing ? 28.f : 22.f;
+                          const char* label, const sf::Font* font, bool showFireRing, float outerR) {
+        const float thumbR = showFireRing ? std::max(22.f, outerR * 0.29f) : 22.f;
 
         sf::CircleShape outer(outerR);
         outer.setOrigin({outerR, outerR});
@@ -223,8 +297,9 @@ private:
         window.draw(outer);
 
         if (showFireRing) {
-            sf::CircleShape fireZone(52.f);
-            fireZone.setOrigin({52.f, 52.f});
+            const float fireR = outerR * 0.55f;
+            sf::CircleShape fireZone(fireR);
+            fireZone.setOrigin({fireR, fireR});
             fireZone.setPosition(base);
             fireZone.setFillColor(sf::Color::Transparent);
             fireZone.setOutlineThickness(1.5f);
