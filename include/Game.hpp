@@ -345,6 +345,8 @@ private:
     std::string reconnectToast_;
     sf::Clock pingClock_;
     std::string joinIp_ = "192.168.";
+    std::string joinCode_ = "";
+    bool joinCodeMode_ = true; // default to 4-char Online Room Code for instant internet Co-Op!
     std::vector<sf::FloatRect> keypadRects_;
     Rng rng_;
     Dungeon dungeon_;
@@ -569,14 +571,22 @@ private:
                         if (key->code == sf::Keyboard::Key::Escape) {
                             net_.close();
                             menuSubPage_ = 0;
-                        } else if (key->code == sf::Keyboard::Key::Backspace && !joinIp_.empty()) {
-                            joinIp_.pop_back();
+                        } else if (key->code == sf::Keyboard::Key::Tab) {
+                            joinCodeMode_ = !joinCodeMode_;
+                        } else if (key->code == sf::Keyboard::Key::Backspace) {
+                            if (joinCodeMode_) { if (!joinCode_.empty()) joinCode_.pop_back(); }
+                            else { if (!joinIp_.empty()) joinIp_.pop_back(); }
                         } else if (key->code == sf::Keyboard::Key::Enter) {
-                            net_.startClient(joinIp_);
-                        } else if (key->code == sf::Keyboard::Key::Period && joinIp_.size() < 20) {
+                            if (joinCodeMode_) net_.startRelayClient(joinCode_);
+                            else net_.startClient(joinIp_);
+                        } else if (!joinCodeMode_ && key->code == sf::Keyboard::Key::Period && joinIp_.size() < 20) {
                             joinIp_.push_back('.');
-                        } else if (key->code >= sf::Keyboard::Key::Num0 && key->code <= sf::Keyboard::Key::Num9 && joinIp_.size() < 20) {
-                            joinIp_.push_back(static_cast<char>('0' + (static_cast<int>(key->code) - static_cast<int>(sf::Keyboard::Key::Num0))));
+                        } else if (key->code >= sf::Keyboard::Key::Num0 && key->code <= sf::Keyboard::Key::Num9) {
+                            const char ch = static_cast<char>('0' + (static_cast<int>(key->code) - static_cast<int>(sf::Keyboard::Key::Num0)));
+                            if (joinCodeMode_) { if (joinCode_.size() < 4) joinCode_.push_back(ch); }
+                            else if (joinIp_.size() < 20) joinIp_.push_back(ch);
+                        } else if (joinCodeMode_ && key->code >= sf::Keyboard::Key::A && key->code <= sf::Keyboard::Key::Z && joinCode_.size() < 4) {
+                            joinCode_.push_back(static_cast<char>('A' + (static_cast<int>(key->code) - static_cast<int>(sf::Keyboard::Key::A))));
                         }
                     } else if (menuSubPage_ == 3) {
                         if (key->code == sf::Keyboard::Key::Escape) {
@@ -4133,21 +4143,41 @@ private:
                 menuSubPage_ = 0;
             }
         } else if (menuSubPage_ == 4) {
-            // Touch-friendly IP / Room-Code Keypad: 0-9, ., DEL, JOIN, BACK
-            // Auto-detect: 4 chars with NO dot -> Online Relay Room Code; otherwise direct UDP IP!
-            const char* keys[] = {"1","2","3","4","5","6","7","8","9",".","0","DEL","JOIN","BACK"};
-            for (std::size_t i = 0; i < keypadRects_.size() && i < 14; ++i) {
-                if (!keypadRects_[i].contains(mp)) continue;
-                audio_.play(Sfx::Swap, 38.f);
-                if (i == 11) { if (!joinIp_.empty()) joinIp_.pop_back(); }
-                else if (i == 12) {
-                    const bool isRoomCode = (joinIp_.size() == 4 && joinIp_.find('.') == std::string::npos);
-                    if (isRoomCode) net_.startRelayClient(joinIp_);
-                    else net_.startClient(joinIp_);
+            // [0] = ROOM CODE tab, [1] = LAN IP tab
+            if (keypadRects_.size() >= 2 && keypadRects_[0].contains(mp)) {
+                joinCodeMode_ = true;
+                audio_.play(Sfx::Swap, 42.f);
+                return;
+            }
+            if (keypadRects_.size() >= 2 && keypadRects_[1].contains(mp)) {
+                joinCodeMode_ = false;
+                audio_.play(Sfx::Swap, 42.f);
+                return;
+            }
+            if (joinCodeMode_) {
+                // [2..33] = 32 chars (ABCDEFGHJKLMNPQRSTUVWXYZ23456789), [34]=DEL, [35]=JOIN, [36]=BACK
+                static constexpr const char* ALPHA = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+                for (std::size_t i = 2; i < keypadRects_.size() && i < 37; ++i) {
+                    if (!keypadRects_[i].contains(mp)) continue;
+                    audio_.play(Sfx::Swap, 38.f);
+                    if (i == 34) { if (!joinCode_.empty()) joinCode_.pop_back(); }
+                    else if (i == 35) { net_.startRelayClient(joinCode_); }
+                    else if (i == 36) { net_.close(); menuSubPage_ = 0; }
+                    else if (joinCode_.size() < 4) { joinCode_.push_back(ALPHA[i - 2]); }
+                    break;
                 }
-                else if (i == 13) { net_.close(); menuSubPage_ = 0; }
-                else if (joinIp_.size() < 20) { joinIp_ += keys[i]; }
-                break;
+            } else {
+                // [2..13] = 1..9,.,0,DEL, [14]=JOIN, [15]=BACK
+                const char* keys[] = {"1","2","3","4","5","6","7","8","9",".","0","DEL"};
+                for (std::size_t i = 2; i < keypadRects_.size() && i < 16; ++i) {
+                    if (!keypadRects_[i].contains(mp)) continue;
+                    audio_.play(Sfx::Swap, 38.f);
+                    if (i == 13) { if (!joinIp_.empty()) joinIp_.pop_back(); }
+                    else if (i == 14) { net_.startClient(joinIp_); }
+                    else if (i == 15) { net_.close(); menuSubPage_ = 0; }
+                    else if (joinIp_.size() < 20) { joinIp_ += keys[i - 2]; }
+                    break;
+                }
             }
         } else {
             for (std::size_t i = 0; i < menuBtnRects_.size(); ++i) {
@@ -5112,57 +5142,109 @@ private:
         }
 
         if (menuSubPage_ == 4) {
-            // Join Co-Op IP Input + Phone-friendly Touch Keypad
-            sf::RectangleShape panel({580.f, 480.f});
-            panel.setPosition({(WIN_W - 580.f) * 0.5f, 120.f});
+            // Join Co-Op: Toggle between 4-Char Online Room Code (letter keypad) & LAN IP!
+            sf::RectangleShape panel({640.f, 520.f});
+            panel.setPosition({(WIN_W - 640.f) * 0.5f, 100.f});
             panel.setFillColor({16, 16, 26, 244});
             panel.setOutlineThickness(3.f);
             panel.setOutlineColor({255, 214, 72});
             window_.draw(panel);
 
-            drawUiText("JOIN CO-OP  (LAN IP OR 4-CHAR ONLINE CODE)", {WIN_W * 0.5f, 164.f}, {255, 224, 112}, 22, true);
-            sf::RectangleShape box({440.f, 50.f});
-            box.setPosition({(WIN_W - 440.f) * 0.5f, 198.f});
+            drawUiText("JOIN CO-OP", {WIN_W * 0.5f, 134.f}, {255, 224, 112}, 26, true);
+
+            keypadRects_.clear();
+            // [0] ROOM CODE tab, [1] LAN IP tab
+            const char* tabs[] = {"ONLINE CODE", "LAN IP"};
+            for (int t = 0; t < 2; ++t) {
+                const bool active = (t == 0 ? joinCodeMode_ : !joinCodeMode_);
+                const float tx = WIN_W * 0.5f - 210.f + t * 218.f;
+                keypadRects_.push_back({{tx, 158.f}, {202.f, 36.f}});
+                sf::RectangleShape tb({202.f, 36.f});
+                tb.setPosition({tx, 158.f});
+                tb.setFillColor(active ? sf::Color{36, 72, 68, 245} : sf::Color{28, 30, 42, 230});
+                tb.setOutlineThickness(2.f);
+                tb.setOutlineColor(active ? sf::Color{96, 255, 214} : sf::Color{92, 98, 122});
+                window_.draw(tb);
+                drawUiText(tabs[t], {tx + 101.f, 176.f}, active ? sf::Color{118, 255, 224} : sf::Color{190, 198, 216}, 14, true);
+            }
+
+            sf::RectangleShape box({440.f, 48.f});
+            box.setPosition({(WIN_W - 440.f) * 0.5f, 206.f});
             box.setFillColor({10, 12, 18});
             box.setOutlineThickness(2.f);
             box.setOutlineColor({118, 242, 255});
             window_.draw(box);
-            drawUiText(joinIp_ + "_", {WIN_W * 0.5f, 223.f}, {255, 252, 240}, 24, true);
+            const std::string displayVal = joinCodeMode_ ? joinCode_ : joinIp_;
+            drawUiText(displayVal + "_", {WIN_W * 0.5f, 230.f}, {255, 252, 240}, joinCodeMode_ ? 28 : 23, true);
 
-            if (!net_.statusMsg.empty()) {
-                drawUiText(net_.statusMsg, {WIN_W * 0.5f, 266.f}, {118, 248, 224}, 14, true);
-            }
+            const std::string subMsg = !net_.statusMsg.empty()
+                ? net_.statusMsg
+                : (joinCodeMode_ ? ("Relay: " + net_.relayHost + ":" + std::to_string(net_.relayPort)) : "Direct UDP 54000 (Wi-Fi / Hotspot)");
+            drawUiText(subMsg, {WIN_W * 0.5f, 270.f}, {118, 248, 224}, 13, true);
 
-            keypadRects_.clear();
-            const char* keys[] = {"1","2","3","4","5","6","7","8","9",".","0","DEL"};
-            const float kw = 112.f, kh = 52.f, kg = 12.f;
-            const float kx0 = (WIN_W - (kw * 3.f + kg * 2.f)) * 0.5f;
-            const float ky0 = 286.f;
-            for (int i = 0; i < 12; ++i) {
-                const float x = kx0 + (i % 3) * (kw + kg);
-                const float y = ky0 + (i / 3) * (kh + kg);
-                keypadRects_.push_back({{x, y}, {kw, kh}});
-                sf::RectangleShape b({kw, kh});
-                b.setPosition({x, y});
-                b.setFillColor({32, 34, 48, 240});
-                b.setOutlineThickness(2.f);
-                b.setOutlineColor({96, 104, 132});
-                window_.draw(b);
-                drawUiText(keys[i], {x + kw * 0.5f, y + kh * 0.5f}, {255, 248, 238}, 18, true);
-            }
-            // JOIN + BACK buttons
-            const char* act[] = {"JOIN", "BACK"};
-            for (int i = 0; i < 2; ++i) {
-                const float x = kx0 + i * 186.f;
-                const float y = ky0 + 4.f * (kh + kg) + 4.f;
-                keypadRects_.push_back({{x, y}, {174.f, 48.f}});
-                sf::RectangleShape b({174.f, 48.f});
-                b.setPosition({x, y});
-                b.setFillColor(i == 0 ? sf::Color{32, 72, 66} : sf::Color{56, 32, 38});
-                b.setOutlineThickness(2.f);
-                b.setOutlineColor(i == 0 ? sf::Color{92, 255, 214} : sf::Color{255, 118, 96});
-                window_.draw(b);
-                drawUiText(act[i], {x + 87.f, y + 24.f}, {255, 250, 240}, 18, true);
+            if (joinCodeMode_) {
+                static constexpr const char* ALPHA = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+                const float kw = 58.f, kh = 46.f, kg = 8.f;
+                const float kx0 = (WIN_W - (kw * 8.f + kg * 7.f)) * 0.5f;
+                const float ky0 = 292.f;
+                for (int i = 0; i < 32; ++i) {
+                    const float x = kx0 + (i % 8) * (kw + kg);
+                    const float y = ky0 + (i / 8) * (kh + kg);
+                    keypadRects_.push_back({{x, y}, {kw, kh}});
+                    sf::RectangleShape b({kw, kh});
+                    b.setPosition({x, y});
+                    b.setFillColor({32, 34, 48, 240});
+                    b.setOutlineThickness(2.f);
+                    b.setOutlineColor({96, 104, 132});
+                    window_.draw(b);
+                    std::string ch(1, ALPHA[i]);
+                    drawUiText(ch, {x + kw * 0.5f, y + kh * 0.5f}, {255, 248, 238}, 18, true);
+                }
+                const float ay = ky0 + 4.f * (kh + kg) + 12.f;
+                const char* act[] = {"DEL", "JOIN", "BACK"};
+                const float aw[] = {132.f, 220.f, 132.f};
+                float ax = (WIN_W - (aw[0] + aw[1] + aw[2] + 24.f)) * 0.5f;
+                for (int i = 0; i < 3; ++i) {
+                    keypadRects_.push_back({{ax, ay}, {aw[i], 48.f}});
+                    sf::RectangleShape b({aw[i], 48.f});
+                    b.setPosition({ax, ay});
+                    b.setFillColor(i == 1 ? sf::Color{32, 72, 66} : (i == 0 ? sf::Color{44, 40, 56} : sf::Color{56, 32, 38}));
+                    b.setOutlineThickness(2.f);
+                    b.setOutlineColor(i == 1 ? sf::Color{92, 255, 214} : (i == 0 ? sf::Color{255, 214, 96} : sf::Color{255, 118, 96}));
+                    window_.draw(b);
+                    drawUiText(act[i], {ax + aw[i] * 0.5f, ay + 24.f}, {255, 250, 240}, 18, true);
+                    ax += aw[i] + 12.f;
+                }
+            } else {
+                const char* keys[] = {"1","2","3","4","5","6","7","8","9",".","0","DEL"};
+                const float kw = 112.f, kh = 50.f, kg = 12.f;
+                const float kx0 = (WIN_W - (kw * 3.f + kg * 2.f)) * 0.5f;
+                const float ky0 = 294.f;
+                for (int i = 0; i < 12; ++i) {
+                    const float x = kx0 + (i % 3) * (kw + kg);
+                    const float y = ky0 + (i / 3) * (kh + kg);
+                    keypadRects_.push_back({{x, y}, {kw, kh}});
+                    sf::RectangleShape b({kw, kh});
+                    b.setPosition({x, y});
+                    b.setFillColor({32, 34, 48, 240});
+                    b.setOutlineThickness(2.f);
+                    b.setOutlineColor({96, 104, 132});
+                    window_.draw(b);
+                    drawUiText(keys[i], {x + kw * 0.5f, y + kh * 0.5f}, {255, 248, 238}, 18, true);
+                }
+                const char* act[] = {"JOIN", "BACK"};
+                for (int i = 0; i < 2; ++i) {
+                    const float x = kx0 + i * 186.f;
+                    const float y = ky0 + 4.f * (kh + kg) + 4.f;
+                    keypadRects_.push_back({{x, y}, {174.f, 48.f}});
+                    sf::RectangleShape b({174.f, 48.f});
+                    b.setPosition({x, y});
+                    b.setFillColor(i == 0 ? sf::Color{32, 72, 66} : sf::Color{56, 32, 38});
+                    b.setOutlineThickness(2.f);
+                    b.setOutlineColor(i == 0 ? sf::Color{92, 255, 214} : sf::Color{255, 118, 96});
+                    window_.draw(b);
+                    drawUiText(act[i], {x + 87.f, y + 24.f}, {255, 250, 240}, 18, true);
+                }
             }
             return;
         }

@@ -14,8 +14,15 @@
 
 namespace ec {
 
+#ifndef HM_DEFAULT_RELAY_HOST
+#define HM_DEFAULT_RELAY_HOST "sincerely-cached.tun.ply.gg"
+#endif
+#ifndef HM_DEFAULT_RELAY_PORT
+#define HM_DEFAULT_RELAY_PORT 27449
+#endif
+
 inline constexpr unsigned short NET_PORT = 54000;
-inline constexpr unsigned short RELAY_PORT = 54001;
+inline constexpr unsigned short RELAY_PORT = static_cast<unsigned short>(HM_DEFAULT_RELAY_PORT);
 inline constexpr float PEER_STALE_SEC = 2.0f;
 inline constexpr float PEER_TIMEOUT_SEC = 4.0f;
 inline constexpr float RECONNECT_RETRY_SEC = 0.65f;
@@ -149,9 +156,8 @@ public:
     }
 
     void loadRelayConfig(const char* path = "relay.cfg") {
-#ifdef HM_DEFAULT_RELAY_HOST
         relayHost = HM_DEFAULT_RELAY_HOST;
-#endif
+        relayPort = RELAY_PORT;
         if (const char* envH = std::getenv("HM_RELAY_HOST"); envH && envH[0] != '\0') {
             relayHost = envH;
         }
