@@ -604,8 +604,8 @@ void testRoomCodeRelayProtocolLoopback() {
           "4P Relay E2E: P1..P4 get unique slots, Welcome(coords), and all-READY mask (0x0F)");
 
     NetSession defNet;
-    check(defNet.relayHost == "sincerely-humans.tun.ply.gg" && defNet.relayPort == 63520,
-          "Default built-in relay points to sincerely-humans.tun.ply.gg:63520");
+    check(defNet.relayHost == "sincerely-cached.tun.ply.gg" && defNet.relayPort == 27449,
+          "Default built-in relay points to sincerely-cached.tun.ply.gg:27449");
 
     const int stopRc = std::system(
         "python3 -c \"import os, signal; "
