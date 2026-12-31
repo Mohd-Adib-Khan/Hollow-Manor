@@ -1,0 +1,11 @@
+app = "hollow-manor-relay"
+primary_region = "sin"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[[services]]
+  internal_port = 54001
+  protocol = "udp"
+  [[services.ports]]
+    port = 54001

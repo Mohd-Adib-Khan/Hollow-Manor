@@ -37,8 +37,12 @@ struct Player {
     float fury = 60.f; // 0..100 for [F] Soul Nova
     float lightExposure = 0.5f; // 0=deep shadow, 1=brightly lit
     bool sneaking = false;
-    int ammo = 4;       // scarce pistol bullets!
+    int ammo = 4;       // current magazine bullets
     int maxAmmo = 6;
+    int reserveAmmo = 12; // spare bullets for reloading!
+    float reloadTimer = 0.f;
+    float reloadDuration = 1.05f;
+    bool downed = false; // Co-Op: downed player spectates alive partner until both die or floor clears!
     float gunCooldown = 0.f;
     float knifeCooldown = 0.f;
     float muzzleFlash = 0.f;
@@ -54,10 +58,11 @@ struct Player {
     EnemyKind carriedKind = EnemyKind::Skeleton;
     bool carriedFacingLeft = false;
 
-    // Gun Armory (4 unlockable weapons with distinct range/noise/falloff!)
+    // Gun Armory (4 unlockable weapons with distinct range/noise/falloff/reload/designs!)
     int currentGun = 0;
     std::array<bool, 4> gunUnlocked{true, false, false, false};
     std::array<int, 4> gunAmmo{4, 0, 0, 0};
+    std::array<int, 4> gunReserve{12, 0, 0, 0};
 
     int level = 1;
     int xp = 0;
@@ -279,7 +284,8 @@ public:
                 if (net_.role == NetRole::Client) {
                     updateClientNet(frameDt);
                     updateVisualsOnly(frameDt);
-                    camPos_ += (partner_.pos - camPos_) * std::min(1.f, frameDt * 10.f);
+                    const sf::Vector2f specTarget = partner_.downed ? player_.pos : partner_.pos;
+                    camPos_ += (specTarget - camPos_) * std::min(1.f, frameDt * 10.f);
                 } else if (hitstopTimer_ > 0.f) {
                     hitstopTimer_ -= frameDt;
                     updateVisualsOnly(frameDt * 0.2f);
@@ -326,6 +332,17 @@ private:
     std::uint32_t lastRxRunId_ = 0;
     std::uint32_t txSnapSeq_ = 0;
     std::uint32_t lastRxSnapSeq_ = 0;
+    std::uint32_t savedPartnerToken_ = 0;
+    bool hasSavedPartner_ = false;
+    bool forceFullSync_ = false;
+    bool snapNextPartnerPos_ = false;
+    bool snapNextPlayerPos_ = false;
+    bool hostLeftGame_ = false;
+    bool p1ReadyRestart_ = false;
+    bool p2ReadyRestart_ = false;
+    sf::FloatRect gameOverOkRect_{{WIN_W * 0.5f - 160.f, WIN_H * 0.59f}, {320.f, 54.f}};
+    float reconnectToastTimer_ = 0.f;
+    std::string reconnectToast_;
     sf::Clock pingClock_;
     std::string joinIp_ = "192.168.";
     std::vector<sf::FloatRect> keypadRects_;
@@ -371,10 +388,10 @@ private:
 
     static std::array<GunDef, 4> getGuns() {
         return {{
-            {"SILENCED .38", "Quiet · Balanced\nOpt 165 / Max 280", 0, 6, 1.00f, 0.36f, 500.f, 165.f, 280.f, 86.f, 1, 0.f, {255, 224, 128}},
-            {"DART RIFLE", "Silent · Long Range\nOpt 320 / Max 440", 65, 5, 1.30f, 0.46f, 640.f, 320.f, 440.f, 48.f, 1, 0.f, {92, 248, 224}},
-            {"COACH SHOTGUN", "LOUD · 5-Pellet Close\nOpt 95 / Max 190", 95, 4, 0.62f, 0.64f, 460.f, 95.f, 190.f, 260.f, 5, 0.34f, {255, 148, 72}},
-            {"PHANTOM SMG", "Fast · Suppressed\nOpt 150 / Max 265", 135, 12, 0.78f, 0.14f, 520.f, 150.f, 265.f, 115.f, 1, 0.08f, {168, 214, 255}}
+            {"SILENCED .38", "Quiet · Balanced\nOpt 165 / Max 280", 0, 6, 1.00f, 0.36f, 500.f, 165.f, 280.f, 86.f, 1, 0.f, {255, 224, 128}, 1.05f, 18},
+            {"DART RIFLE", "Silent · Long Range\nOpt 320 / Max 440", 65, 5, 1.30f, 0.46f, 640.f, 320.f, 440.f, 48.f, 1, 0.f, {92, 248, 224}, 1.35f, 15},
+            {"COACH SHOTGUN", "LOUD · 5-Pellet Close\nOpt 95 / Max 190", 95, 4, 0.62f, 0.64f, 460.f, 95.f, 190.f, 260.f, 5, 0.34f, {255, 148, 72}, 1.55f, 12},
+            {"PHANTOM SMG", "Fast · Suppressed\nOpt 150 / Max 265", 135, 12, 0.78f, 0.14f, 520.f, 150.f, 265.f, 115.f, 1, 0.08f, {168, 214, 255}, 1.25f, 36}
         }};
     }
 
@@ -383,6 +400,18 @@ private:
         runTimer_ = 0.f;
         hauntAlert_ = 0;
         player_ = Player{};
+        partner_ = Player{};
+        p1ReadyRestart_ = false;
+        p2ReadyRestart_ = false;
+        if (toTitle) {
+            hasSavedPartner_ = false;
+            savedPartnerToken_ = 0;
+            forceFullSync_ = false;
+            snapNextPartnerPos_ = false;
+            snapNextPlayerPos_ = false;
+            hostLeftGame_ = false;
+            reconnectToastTimer_ = 0.f;
+        }
         mode_ = toTitle ? GameMode::Title : GameMode::Playing;
         loadFloor(1, false);
     }
@@ -416,12 +445,20 @@ private:
         player_.vel = {0.f, 0.f};
         player_.hasKey = false;
         player_.carryingBody = false;
+        player_.reloadTimer = 0.f;
         player_.invulnTimer = 0.6f;
+        if (player_.downed || player_.hp <= 0) {
+            player_.downed = false;
+            player_.hp = std::max(30, player_.maxHp / 2);
+            player_.displayHp = static_cast<float>(player_.hp);
+        }
 
-        partner_.pos = dungeon_.playerSpawn + sf::Vector2f{26.f, 0.f};
+        partner_.pos = dungeon_.findSafeSpawnNear(player_.pos, partner_.halfSize, {26.f, 0.f});
         partner_.vel = {0.f, 0.f};
-        partner_.hp = partner_.maxHp;
-        partner_.displayHp = static_cast<float>(partner_.maxHp);
+        partner_.downed = false;
+        partner_.reloadTimer = 0.f;
+        partner_.hp = (floorNum == 1) ? partner_.maxHp : std::max(partner_.hp, partner_.maxHp / 2);
+        partner_.displayHp = static_cast<float>(partner_.hp);
         partner_.carryingBody = false;
         partner_.invulnTimer = 0.6f;
 
@@ -429,7 +466,8 @@ private:
         camPos_ = (net_.role == NetRole::Client) ? partner_.pos : player_.pos;
 
         if (net_.role == NetRole::Host && net_.peerConnected) {
-            net_.sendWelcome(runId_, net_.floorSeed, floorNum);
+            net_.sendWelcome(runId_, net_.floorSeed, floorNum, false, true,
+                             player_.pos.x, player_.pos.y, partner_.pos.x, partner_.pos.y);
         }
 
         enemies_.clear();
@@ -599,6 +637,9 @@ private:
                     } else if (key->code == sf::Keyboard::Key::G) {
                         if (net_.role == NetRole::Client) pendingTouch_.bomb = true;
                         else tryThrowBomb();
+                    } else if (key->code == sf::Keyboard::Key::R) {
+                        if (net_.role == NetRole::Client) pendingTouch_.reload = true;
+                        else tryReload();
                     }
                 } else if (mode_ == GameMode::Shop) {
                     if (key->code == sf::Keyboard::Key::Escape || key->code == sf::Keyboard::Key::B) {
@@ -717,6 +758,9 @@ private:
                             break;
                         }
                     }
+                } else if (mode_ == GameMode::GameOver && mb->button == sf::Mouse::Button::Left) {
+                    const sf::Vector2f mp = window_.mapPixelToCoords(mb->position, uiView_);
+                    if (gameOverOkRect_.contains(mp)) requestCoopRestart();
                 }
             }
         }
@@ -728,8 +772,11 @@ private:
         player_.fury = std::min(100.f, player_.fury + dt * 2.2f);
 
         updatePlayer(dt);
-        if (net_.role == NetRole::Host && net_.peerConnected) {
+        if (net_.role == NetRole::Host && net_.peerConnected && !partner_.downed) {
             applyRemoteInputToPartner(dt);
+            if (dungeon_.stairsUnlocked && distSq(partner_.pos, dungeon_.stairsWorld) < 22.f * 22.f) {
+                loadFloor(floor_ + 1, true);
+            }
         }
         updateEnemies(dt);
         updateProjectiles(dt);
@@ -737,13 +784,22 @@ private:
         updatePickups(dt);
         updateVisualsOnly(dt);
 
-        const sf::Vector2f lookAhead = player_.aimDir * 20.f;
-        camPos_ += (player_.pos + lookAhead - camPos_) * std::min(1.f, dt * 8.5f);
+        if (player_.downed && net_.role == NetRole::Host && net_.peerConnected && !partner_.downed) {
+            camPos_ += (partner_.pos - camPos_) * std::min(1.f, dt * 8.5f);
+        } else {
+            const sf::Vector2f lookAhead = player_.aimDir * 20.f;
+            camPos_ += (player_.pos + lookAhead - camPos_) * std::min(1.f, dt * 8.5f);
+        }
     }
 
     void updateVisualsOnly(float dt) {
         shakePower_ = std::max(0.f, shakePower_ - dt * 28.f);
         reticlePulse_ = std::max(0.f, reticlePulse_ - dt * 6.f);
+        if (reconnectToastTimer_ > 0.f) reconnectToastTimer_ = std::max(0.f, reconnectToastTimer_ - dt);
+        if (net_.role == NetRole::Client) {
+            if (partner_.reloadTimer > 0.f) partner_.reloadTimer = std::max(0.f, partner_.reloadTimer - dt);
+            if (player_.reloadTimer > 0.f) player_.reloadTimer = std::max(0.f, player_.reloadTimer - dt);
+        }
 
         // Ambient floating dust / embers
         const sf::Vector2f vc = camPos_;
@@ -833,6 +889,28 @@ private:
         if (player_.recoilKick > 0.f) player_.recoilKick = std::max(0.f, player_.recoilKick - dt * 28.f);
         if (player_.dashCooldown > 0.f) player_.dashCooldown -= dt;
         if (player_.invulnTimer > 0.f) player_.invulnTimer -= dt;
+        if (player_.reloadTimer > 0.f) {
+            player_.reloadTimer -= dt;
+            if (player_.reloadTimer <= 0.f) {
+                player_.reloadTimer = 0.f;
+                const auto gi = static_cast<std::size_t>(player_.currentGun);
+                const GunDef gun = getGuns()[gi];
+                const int need = gun.maxMag - player_.gunAmmo[gi];
+                const int take = std::min(need, player_.gunReserve[gi]);
+                if (take > 0) {
+                    player_.gunAmmo[gi] += take;
+                    player_.gunReserve[gi] -= take;
+                    player_.ammo = player_.gunAmmo[gi];
+                    player_.reserveAmmo = player_.gunReserve[gi];
+                    audio_.play(Sfx::Ammo, 62.f, 1.24f);
+                    addFloat("RELOADED!", player_.pos + sf::Vector2f{0.f, -24.f}, {118, 255, 214}, 13);
+                }
+            }
+        }
+        if (player_.downed) {
+            pendingTouch_ = InputState{};
+            return;
+        }
 
         // Dispatch any queued touch actions through the exact same handlers as desktop
         if (pendingTouch_.fire) { tryGunShot(); pendingTouch_.fire = false; }
@@ -842,6 +920,7 @@ private:
         if (pendingTouch_.interact) { tryInteract(); pendingTouch_.interact = false; }
         if (pendingTouch_.potion) { usePotion(); pendingTouch_.potion = false; }
         if (pendingTouch_.swapGun) { cycleGun(); pendingTouch_.swapGun = false; }
+        if (pendingTouch_.reload) { tryReload(); pendingTouch_.reload = false; }
         if (pendingTouch_.shop) { mode_ = GameMode::Shop; pendingTouch_.shop = false; }
 
         player_.sneaking = sf::Keyboard::isKeyPressed(sf::Keyboard::Key::C) ||
@@ -962,74 +1041,147 @@ private:
         return (eFwd.x * eToAtk.x + eFwd.y * eToAtk.y) < -0.18f;
     }
 
-    void equipGun(int idx) {
-        if (idx < 0 || idx >= 4 || !player_.gunUnlocked[static_cast<std::size_t>(idx)]) return;
-        if (player_.currentGun == idx) return;
-        player_.currentGun = idx;
-        player_.ammo = player_.gunAmmo[static_cast<std::size_t>(idx)];
-        player_.maxAmmo = getGuns()[static_cast<std::size_t>(idx)].maxMag;
+    void equipGunFor(Player& target, int idx, bool isPartner) {
+        if (idx < 0 || idx >= 4) return;
+        const auto ui = static_cast<std::size_t>(idx);
+        if (!target.gunUnlocked[ui]) return;
+        if (target.currentGun == idx) return;
+        if (isPartner) {
+            const auto oldGi = static_cast<std::size_t>(std::clamp(target.currentGun, 0, 3));
+            target.gunAmmo[oldGi] = target.ammo;
+            target.gunReserve[oldGi] = target.reserveAmmo;
+        }
+        target.currentGun = idx;
+        target.reloadTimer = 0.f;
+        target.ammo = target.gunAmmo[ui];
+        target.reserveAmmo = target.gunReserve[ui];
+        target.maxAmmo = getGuns()[ui].maxMag;
         audio_.play(Sfx::Swap, 48.f);
-        addFloat(getGuns()[static_cast<std::size_t>(idx)].name, player_.pos + sf::Vector2f{0.f, -24.f}, {168, 224, 255}, 13);
+        addFloat(getGuns()[ui].name, target.pos + sf::Vector2f{0.f, -24.f}, {168, 224, 255}, 13);
+    }
+
+    void equipGun(int idx) {
+        if (net_.role == NetRole::Client) {
+            net_.sendShopAction(static_cast<std::uint8_t>(10 + std::clamp(idx, 0, 3)));
+            audio_.play(Sfx::Swap, 48.f, 1.f, false);
+            return;
+        }
+        equipGunFor(player_, idx, false);
+    }
+
+    void tryReload() {
+        if (player_.downed) return;
+        if (player_.carryingBody) {
+            addFloat("DROP BODY [E]", player_.pos + sf::Vector2f{0.f, -22.f}, {255, 198, 128}, 12);
+            return;
+        }
+        const auto gi = static_cast<std::size_t>(player_.currentGun);
+        const GunDef gun = getGuns()[gi];
+        if (player_.reloadTimer > 0.f) return;
+        if (player_.gunAmmo[gi] >= gun.maxMag) return;
+        if (player_.gunReserve[gi] <= 0) {
+            audio_.play(Sfx::EmptyClick, 56.f, 0.9f);
+            addFloat("NO RESERVE [B]", player_.pos + sf::Vector2f{0.f, -22.f}, {255, 128, 108}, 12);
+            return;
+        }
+        player_.reloadTimer = gun.reloadTime;
+        player_.reloadDuration = gun.reloadTime;
+        spawnEmptyMagDrop(player_.pos, player_.aimDir, player_.facingLeft);
+        audio_.play(Sfx::Swap, 54.f, 0.78f);
+        addFloat("RELOADING...", player_.pos + sf::Vector2f{0.f, -24.f}, {255, 214, 96}, 12);
+    }
+
+    void cycleGunFor(Player& target, bool isPartner) {
+        for (int off = 1; off <= 4; ++off) {
+            const int idx = (target.currentGun + off) % 4;
+            if (target.gunUnlocked[static_cast<std::size_t>(idx)]) {
+                equipGunFor(target, idx, isPartner);
+                return;
+            }
+        }
     }
 
     void cycleGun() {
-        for (int off = 1; off <= 4; ++off) {
-            const int idx = (player_.currentGun + off) % 4;
-            if (player_.gunUnlocked[static_cast<std::size_t>(idx)]) {
-                equipGun(idx);
+        if (net_.role == NetRole::Client) {
+            net_.sendShopAction(14);
+            audio_.play(Sfx::Swap, 48.f, 1.f, false);
+            return;
+        }
+        cycleGunFor(player_, false);
+    }
+
+    void applyShopAction(Player& buyer, int idx, bool isPartner) {
+        const auto guns = getGuns();
+        if (idx >= 10 && idx < 14) {
+            equipGunFor(buyer, idx - 10, isPartner);
+            return;
+        }
+        if (idx == 14) {
+            cycleGunFor(buyer, isPartner);
+            return;
+        }
+        if (idx >= 0 && idx < 4) {
+            const auto ui = static_cast<std::size_t>(idx);
+            if (buyer.gunUnlocked[ui]) {
+                equipGunFor(buyer, idx, isPartner);
                 return;
+            }
+            if (buyer.gold >= guns[ui].price) {
+                buyer.gold -= guns[ui].price;
+                buyer.gunUnlocked[ui] = true;
+                buyer.gunAmmo[ui] = guns[ui].maxMag;
+                buyer.gunReserve[ui] = std::max(buyer.gunReserve[ui], guns[ui].maxMag * 2);
+                equipGunFor(buyer, idx, isPartner);
+                audio_.play(Sfx::Buy, 68.f);
+                addFloat((isPartner ? "P2 UNLOCKED " : "UNLOCKED ") + guns[ui].name + "!",
+                         buyer.pos + sf::Vector2f{0.f, -28.f}, {255, 224, 96}, 15);
+            } else {
+                audio_.play(Sfx::EmptyClick, 56.f);
+            }
+        } else if (idx == 4) {
+            if (buyer.gold >= 20) {
+                buyer.gold -= 20;
+                const auto gi = static_cast<std::size_t>(std::clamp(buyer.currentGun, 0, 3));
+                buyer.gunAmmo[gi] = guns[gi].maxMag;
+                buyer.gunReserve[gi] = std::min(guns[gi].maxReserve, buyer.gunReserve[gi] + guns[gi].maxMag * 2);
+                buyer.ammo = guns[gi].maxMag;
+                buyer.reserveAmmo = buyer.gunReserve[gi];
+                buyer.reloadTimer = 0.f;
+                audio_.play(Sfx::Buy, 64.f);
+                addFloat(isPartner ? "P2 AMMO REFILLED" : "AMMO REFILLED",
+                         buyer.pos + sf::Vector2f{0.f, -24.f}, {255, 224, 128}, 14);
+            } else {
+                audio_.play(Sfx::EmptyClick, 56.f);
+            }
+        } else if (idx == 5) {
+            if (buyer.gold >= 30) {
+                buyer.gold -= 30;
+                buyer.potions += 1;
+                audio_.play(Sfx::Buy, 64.f);
+                addFloat(isPartner ? "P2 +1 TONIC" : "+1 TONIC",
+                         buyer.pos + sf::Vector2f{0.f, -24.f}, {126, 255, 198}, 14);
+            } else {
+                audio_.play(Sfx::EmptyClick, 56.f);
+            }
+        } else if (idx == 6) {
+            if (buyer.gold >= 35 && buyer.bombs < buyer.maxBombs) {
+                buyer.gold -= 35;
+                buyer.bombs += 1;
+                audio_.play(Sfx::Buy, 64.f);
+                addFloat(isPartner ? "P2 +1 FRAG BOMB" : "+1 FRAG BOMB",
+                         buyer.pos + sf::Vector2f{0.f, -24.f}, {255, 148, 72}, 14);
+            } else {
+                audio_.play(Sfx::EmptyClick, 56.f);
             }
         }
     }
 
     void handleShopBuy(int idx) {
-        const auto guns = getGuns();
-        if (idx >= 0 && idx < 4) {
-            const auto ui = static_cast<std::size_t>(idx);
-            if (player_.gunUnlocked[ui]) {
-                equipGun(idx);
-                return;
-            }
-            if (player_.gold >= guns[ui].price) {
-                player_.gold -= guns[ui].price;
-                player_.gunUnlocked[ui] = true;
-                player_.gunAmmo[ui] = guns[ui].maxMag;
-                equipGun(idx);
-                audio_.play(Sfx::Buy, 68.f);
-                addFloat("UNLOCKED " + guns[ui].name + "!", player_.pos + sf::Vector2f{0.f, -28.f}, {255, 224, 96}, 15);
-            } else {
-                audio_.play(Sfx::EmptyClick, 56.f);
-            }
-        } else if (idx == 4) {
-            if (player_.gold >= 20) {
-                player_.gold -= 20;
-                const auto gi = static_cast<std::size_t>(player_.currentGun);
-                player_.gunAmmo[gi] = guns[gi].maxMag;
-                player_.ammo = guns[gi].maxMag;
-                audio_.play(Sfx::Buy, 64.f);
-                addFloat("MAG REFILLED", player_.pos + sf::Vector2f{0.f, -24.f}, {255, 224, 128}, 14);
-            } else {
-                audio_.play(Sfx::EmptyClick, 56.f);
-            }
-        } else if (idx == 5) {
-            if (player_.gold >= 30) {
-                player_.gold -= 30;
-                player_.potions += 1;
-                audio_.play(Sfx::Buy, 64.f);
-                addFloat("+1 TONIC", player_.pos + sf::Vector2f{0.f, -24.f}, {126, 255, 198}, 14);
-            } else {
-                audio_.play(Sfx::EmptyClick, 56.f);
-            }
-        } else if (idx == 6) {
-            if (player_.gold >= 35 && player_.bombs < player_.maxBombs) {
-                player_.gold -= 35;
-                player_.bombs += 1;
-                audio_.play(Sfx::Buy, 64.f);
-                addFloat("+1 FRAG BOMB", player_.pos + sf::Vector2f{0.f, -24.f}, {255, 148, 72}, 14);
-            } else {
-                audio_.play(Sfx::EmptyClick, 56.f);
-            }
+        if (net_.role == NetRole::Client) {
+            net_.sendShopAction(static_cast<std::uint8_t>(std::clamp(idx, 0, 14)));
+            return;
         }
+        applyShopAction(player_, idx, false);
     }
 
     void tryThrowBomb() {
@@ -1132,13 +1284,18 @@ private:
             addFloat("DROP BODY [E]", player_.pos + sf::Vector2f{0.f, -22.f}, {255, 198, 128}, 12);
             return;
         }
-        if (player_.gunCooldown > 0.f || player_.hurtTimer > 0.f || player_.dashTimer > 0.f) return;
+        if (player_.downed || player_.reloadTimer > 0.f || player_.gunCooldown > 0.f || player_.hurtTimer > 0.f || player_.dashTimer > 0.f) return;
         const auto gi = static_cast<std::size_t>(player_.currentGun);
         const GunDef gun = getGuns()[gi];
         player_.ammo = player_.gunAmmo[gi];
+        player_.reserveAmmo = player_.gunReserve[gi];
         if (player_.ammo <= 0) {
-            audio_.play(Sfx::EmptyClick, 58.f, rng_.rangeFloat(0.95f, 1.08f));
-            addFloat("CLICK! [B] AMMO", player_.pos + sf::Vector2f{0.f, -22.f}, {255, 168, 128}, 13);
+            if (player_.gunReserve[gi] > 0) {
+                tryReload();
+            } else {
+                audio_.play(Sfx::EmptyClick, 58.f, rng_.rangeFloat(0.95f, 1.08f));
+                addFloat("EMPTY! [B] AMMO", player_.pos + sf::Vector2f{0.f, -22.f}, {255, 168, 128}, 13);
+            }
             player_.gunCooldown = 0.28f;
             return;
         }
@@ -1572,7 +1729,7 @@ private:
     }
 
     void damagePlayer(int dmg, const sf::Vector2f& fromPos) {
-        if (player_.invulnTimer > 0.f || mode_ != GameMode::Playing) return;
+        if (player_.downed || player_.invulnTimer > 0.f || mode_ != GameMode::Playing) return;
         player_.hp = std::max(0, player_.hp - dmg);
         player_.invulnTimer = 0.65f;
         player_.hurtTimer = 0.16f;
@@ -1585,14 +1742,26 @@ private:
         spawnBurst(player_.pos, {255, 86, 92}, 12, 130.f, true);
 
         if (player_.hp <= 0) {
-            mode_ = GameMode::GameOver;
-            audio_.play(Sfx::BossRoar, 65.f, 0.72f);
+            player_.downed = true;
+            player_.carryingBody = false;
+            const bool p2Alive = (net_.role == NetRole::Host && net_.peerConnected && !partner_.downed && partner_.hp > 0);
+            if (p2Alive) {
+                audio_.play(Sfx::BossRoar, 56.f, 0.82f);
+                addFloat("P1 DOWN — SPECTATING P2!", player_.pos + sf::Vector2f{0.f, -28.f}, {255, 168, 92}, 16);
+                reconnectToast_ = "P1 DOWN — SPECTATING P2";
+                reconnectToastTimer_ = 2.6f;
+            } else {
+                p1ReadyRestart_ = false;
+                p2ReadyRestart_ = false;
+                mode_ = GameMode::GameOver;
+                audio_.play(Sfx::BossRoar, 65.f, 0.72f);
+            }
         }
     }
 
     void damagePartner(int dmg, const sf::Vector2f& fromPos) {
         if (net_.role != NetRole::Host || !net_.peerConnected) return;
-        if (partner_.invulnTimer > 0.f || mode_ != GameMode::Playing) return;
+        if (partner_.downed || partner_.invulnTimer > 0.f || mode_ != GameMode::Playing) return;
         partner_.hp = std::max(0, partner_.hp - dmg);
         partner_.invulnTimer = 0.65f;
         partner_.hurtTimer = 0.16f;
@@ -1602,8 +1771,19 @@ private:
         spawnBurst(partner_.pos, {118, 214, 255}, 10, 120.f, true);
 
         if (partner_.hp <= 0) {
-            mode_ = GameMode::GameOver;
-            audio_.play(Sfx::BossRoar, 65.f, 0.72f);
+            partner_.downed = true;
+            partner_.carryingBody = false;
+            if (!player_.downed && player_.hp > 0) {
+                audio_.play(Sfx::BossRoar, 56.f, 0.82f);
+                addFloat("P2 DOWN — SPECTATING P1!", partner_.pos + sf::Vector2f{0.f, -28.f}, {255, 168, 92}, 16);
+                reconnectToast_ = "P2 DOWN — P1 STILL ALIVE!";
+                reconnectToastTimer_ = 2.6f;
+            } else {
+                p1ReadyRestart_ = false;
+                p2ReadyRestart_ = false;
+                mode_ = GameMode::GameOver;
+                audio_.play(Sfx::BossRoar, 65.f, 0.72f);
+            }
         }
     }
 
@@ -1616,16 +1796,20 @@ private:
             if (e.flashTimer > 0.f) e.flashTimer -= dt;
             if (e.attackCooldown > 0.f) e.attackCooldown -= dt;
 
-            // Enemies react to whichever player (P1 or P2) is closer in co-op!
+            // Enemies react to whichever ALIVE player (P1 or P2) is closer in co-op!
+            const bool p1Alive = !player_.downed && player_.hp > 0;
+            const bool p2Alive = (net_.role == NetRole::Host && net_.peerConnected && !partner_.downed && partner_.hp > 0);
             sf::Vector2f targetPos = player_.pos;
             bool targetSneak = player_.sneaking;
             float targetExp = player_.lightExposure;
-            if (net_.role == NetRole::Host && net_.peerConnected && partner_.hp > 0) {
-                if (distSq(partner_.pos, e.pos) < distSq(player_.pos, e.pos)) {
-                    targetPos = partner_.pos;
-                    targetSneak = partner_.sneaking;
-                    targetExp = partner_.lightExposure;
-                }
+            if (!p1Alive && p2Alive) {
+                targetPos = partner_.pos;
+                targetSneak = partner_.sneaking;
+                targetExp = partner_.lightExposure;
+            } else if (p2Alive && distSq(partner_.pos, e.pos) < distSq(player_.pos, e.pos)) {
+                targetPos = partner_.pos;
+                targetSneak = partner_.sneaking;
+                targetExp = partner_.lightExposure;
             }
 
             const sf::Vector2f toPlayer = targetPos - e.pos;
@@ -2165,11 +2349,13 @@ private:
                         break;
                     case PickupKind::Ammo: {
                         const auto gi = static_cast<std::size_t>(collector.currentGun % 4);
+                        const GunDef gd = getGuns()[gi];
                         if (!p2Closer) {
-                            player_.gunAmmo[gi] = std::min(getGuns()[gi].maxMag, player_.gunAmmo[gi] + it->value);
-                            player_.ammo = player_.gunAmmo[gi];
+                            player_.gunReserve[gi] = std::min(gd.maxReserve, player_.gunReserve[gi] + it->value * 2);
+                            player_.reserveAmmo = player_.gunReserve[gi];
+                            if (player_.gunAmmo[gi] == 0 && player_.reloadTimer <= 0.f) tryReload();
                         } else {
-                            partner_.ammo = std::min(getGuns()[gi].maxMag, partner_.ammo + it->value);
+                            partner_.reserveAmmo = std::min(gd.maxReserve, partner_.reserveAmmo + it->value * 2);
                         }
                         audio_.play(Sfx::Ammo, 56.f, rng_.rangeFloat(0.95f, 1.1f));
                         addFloat("+" + std::to_string(it->value) + " BULLET", collector.pos + sf::Vector2f{0.f, -20.f}, {255, 224, 128}, 13);
@@ -2326,7 +2512,7 @@ private:
         drawEnemies();
         drawLaserSight();
         drawPlayer();
-        if (net_.role != NetRole::Solo && net_.peerConnected) drawPartner();
+        if (net_.role != NetRole::Solo && (net_.peerConnected || hasSavedPartner_)) drawPartner();
         drawSlashes();
         drawProjectiles();
         drawShockwaves();
@@ -2914,6 +3100,123 @@ private:
         }
     }
 
+    static float reloadAnimPhase(float timer, float duration) {
+        if (duration <= 0.001f || timer <= 0.f) return 1.f;
+        return 1.f - std::clamp(timer / duration, 0.f, 1.f);
+    }
+
+    void spawnEmptyMagDrop(const sf::Vector2f& pos, const sf::Vector2f& aimDir, bool facingLeft) {
+        const sf::Vector2f side{-aimDir.y, aimDir.x};
+        const float dropSign = facingLeft ? -1.f : 1.f;
+        if (shells_.size() < 56) {
+            shells_.push_back({pos + aimDir * 5.f + sf::Vector2f{0.f, 4.f},
+                               side * (dropSign * 38.f) + sf::Vector2f{0.f, 52.f},
+                               0.f, dropSign * 540.f, 1.15f});
+        }
+        spawnParticle(pos + aimDir * 7.f + sf::Vector2f{0.f, 5.f},
+                      {rng_.rangeFloat(-20.f, 20.f), rng_.rangeFloat(14.f, 32.f)},
+                      3.2f, 0.34f, {196, 178, 128, 185}, false);
+    }
+
+    void drawWeaponAndReloadAnim(const Player& p, bool ghost = false) {
+        const bool showKnife = (p.attackTimer > 0.f);
+        const sf::Texture& gtex = assets_.gunTexSet[static_cast<std::size_t>(std::clamp(p.currentGun, 0, 3))];
+        sf::Sprite weapon(showKnife ? assets_.knifeTex : gtex);
+        weapon.setOrigin({showKnife ? 3.f : 5.f, showKnife ? 4.f : static_cast<float>(gtex.getSize().y) * 0.5f});
+
+        float angleDeg = std::atan2(p.aimDir.y, p.aimDir.x) * (180.f / PI);
+        float kickOffset = showKnife ? 8.f : (7.f - p.recoilKick);
+        sf::Vector2f extraOff{0.f, 0.f};
+
+        const bool reloading = !showKnife && (p.reloadTimer > 0.f && p.reloadDuration > 0.01f);
+        const float ph = reloading ? reloadAnimPhase(p.reloadTimer, p.reloadDuration) : 0.f;
+        const float flipSign = p.facingLeft ? -1.f : 1.f;
+
+        if (reloading) {
+            // 3-phase tactical reload: (1) Mag Out tilt -> (2) Fresh Mag Slide -> (3) Bolt Rack & Lock!
+            if (ph < 0.32f) {
+                const float u = ph / 0.32f;
+                angleDeg += (-42.f * flipSign) * u;
+                extraOff.y += 2.5f * u;
+                kickOffset -= 2.5f * u;
+            } else if (ph < 0.72f) {
+                const float u = (ph - 0.32f) / 0.40f;
+                angleDeg += (-42.f * flipSign) * (1.f - 0.65f * u);
+                extraOff.y += 2.5f * (1.f - 0.5f * u);
+                kickOffset -= 2.0f * (1.f - u);
+            } else {
+                const float u = (ph - 0.72f) / 0.28f;
+                const float rack = std::sin(u * PI);
+                angleDeg += (-14.f * flipSign) * (1.f - u);
+                kickOffset -= 3.8f * rack;
+                extraOff.y += 1.2f * (1.f - u);
+            }
+        }
+
+        const sf::Vector2f wPos = p.pos + p.aimDir * kickOffset + extraOff;
+        weapon.setPosition(wPos);
+        weapon.setRotation(sf::degrees(angleDeg));
+        weapon.setScale({1.02f, p.facingLeft ? -1.02f : 1.02f});
+        if (ghost) weapon.setColor({255, 255, 255, 115});
+        window_.draw(weapon);
+
+        if (!reloading) return;
+
+        // Fresh magazine sliding upward into the weapon grip during Phase 2 (0.32 -> 0.72)
+        if (ph >= 0.30f && ph <= 0.76f) {
+            const float u = std::clamp((ph - 0.30f) / 0.42f, 0.f, 1.f);
+            const float magDrop = (1.f - u) * 11.f;
+            sf::RectangleShape mag({4.f, 7.f});
+            mag.setOrigin({2.f, 3.5f});
+            mag.setPosition(wPos + sf::Vector2f{flipSign * 4.f, 3.f + magDrop});
+            mag.setRotation(sf::degrees(angleDeg));
+            mag.setFillColor({255, 214, 96, static_cast<std::uint8_t>(200 + 55 * u)});
+            mag.setOutlineThickness(1.f);
+            mag.setOutlineColor({20, 20, 28, 220});
+            window_.draw(mag);
+        }
+
+        // Metallic bolt-lock glint during Phase 3 (0.76 -> 0.96)
+        if (ph >= 0.76f && ph <= 0.97f) {
+            const float u = std::sin(((ph - 0.76f) / 0.21f) * PI);
+            sf::CircleShape glint(5.5f * u);
+            glint.setOrigin({glint.getRadius(), glint.getRadius()});
+            glint.setPosition(wPos + p.aimDir * 6.f);
+            glint.setFillColor({118, 255, 224, static_cast<std::uint8_t>(210.f * u)});
+            window_.draw(glint, sf::RenderStates(sf::BlendAdd));
+        }
+
+        // Circular radial reload arc around the operative (amber -> cyan when locking!)
+        const sf::Color arcCol = (ph < 0.72f)
+            ? sf::Color{255, 214, 96, 220}
+            : sf::Color{96, 255, 214, 240};
+        constexpr int SEGS = 22;
+        const int drawSegs = std::max(1, static_cast<int>(std::ceil(ph * SEGS)));
+        sf::VertexArray arc(sf::PrimitiveType::TriangleStrip, static_cast<std::size_t>((drawSegs + 1) * 2));
+        constexpr float rIn = 18.f, rOut = 21.5f;
+        for (int i = 0; i <= drawSegs; ++i) {
+            const float frac = std::min(ph, static_cast<float>(i) / static_cast<float>(SEGS));
+            const float a = -PI * 0.5f + frac * (2.f * PI);
+            const sf::Vector2f dir{std::cos(a), std::sin(a)};
+            arc[static_cast<std::size_t>(i * 2)].position = p.pos + dir * rIn;
+            arc[static_cast<std::size_t>(i * 2)].color = arcCol;
+            arc[static_cast<std::size_t>(i * 2 + 1)].position = p.pos + dir * rOut;
+            arc[static_cast<std::size_t>(i * 2 + 1)].color = arcCol;
+        }
+        window_.draw(arc);
+
+        // Compact overhead progress bar
+        sf::RectangleShape rbg({34.f, 5.f});
+        rbg.setOrigin({17.f, 2.5f});
+        rbg.setPosition(p.pos + sf::Vector2f{0.f, -26.f});
+        rbg.setFillColor({16, 16, 24, 215});
+        window_.draw(rbg);
+        sf::RectangleShape rfg({32.f * ph, 3.f});
+        rfg.setPosition(p.pos + sf::Vector2f{-16.f, -27.5f});
+        rfg.setFillColor(arcCol);
+        window_.draw(rfg);
+    }
+
     void drawPlayer() {
         sf::CircleShape sh(10.f);
         sh.setScale({1.1f, 0.48f});
@@ -2957,16 +3260,15 @@ private:
             return;
         }
 
-        // Held Gun (with recoil kick + muzzle flash) or Knife stab flash
-        const bool showKnife = (player_.attackTimer > 0.f);
-        sf::Sprite weapon(showKnife ? assets_.knifeTex : assets_.gunTex);
-        weapon.setOrigin({showKnife ? 3.f : 4.f, showKnife ? 4.f : 5.f});
-        const float angleDeg = std::atan2(player_.aimDir.y, player_.aimDir.x) * (180.f / PI);
-        const float kickOffset = showKnife ? 8.f : (7.f - player_.recoilKick);
-        weapon.setPosition(player_.pos + player_.aimDir * kickOffset);
-        weapon.setRotation(sf::degrees(angleDeg));
-        weapon.setScale({1.02f, player_.facingLeft ? -1.02f : 1.02f});
-        window_.draw(weapon);
+        if (player_.downed) {
+            sp.setColor({255, 92, 92, 115});
+            sp.setRotation(sf::degrees(player_.facingLeft ? -72.f : 72.f));
+            window_.draw(sp);
+            drawWorldText("DOWNED", player_.pos + sf::Vector2f{0.f, -24.f}, {255, 118, 96}, 12);
+            return;
+        }
+        // Held Gun (distinct per-weapon design + 3-phase tactical reload animation!) or Knife stab flash
+        drawWeaponAndReloadAnim(player_, false);
 
         if (player_.muzzleFlash > 0.1f) {
             const sf::Vector2f muzzle = player_.pos + player_.aimDir * 24.f;
@@ -3567,13 +3869,17 @@ private:
 
         const GunDef activeGun = getGuns()[static_cast<std::size_t>(local.currentGun % 4)];
         const int curAmmo = (net_.role == NetRole::Client) ? local.ammo : player_.gunAmmo[static_cast<std::size_t>(player_.currentGun)];
+        const int curReserve = (net_.role == NetRole::Client) ? local.reserveAmmo : player_.gunReserve[static_cast<std::size_t>(player_.currentGun)];
+        const bool isReloading = local.reloadTimer > 0.f;
         sf::Sprite ammoIcon(assets_.ammoTex);
         ammoIcon.setPosition({154.f, static_cast<float>(WIN_H - 50)});
         ammoIcon.setScale({1.35f, 1.35f});
         window_.draw(ammoIcon);
-        drawUiText(std::to_string(curAmmo) + "/" + std::to_string(activeGun.maxMag) + " " + activeGun.name,
-                   {178.f, static_cast<float>(WIN_H - 46)},
-                   curAmmo == 0 ? sf::Color{255, 92, 82} : sf::Color{255, 224, 128}, 12);
+        const std::string ammoTxt = isReloading
+            ? ("RELOADING... " + activeGun.name)
+            : (std::to_string(curAmmo) + "/" + std::to_string(activeGun.maxMag) + " (" + std::to_string(curReserve) + ") [R] " + activeGun.name);
+        drawUiText(ammoTxt, {178.f, static_cast<float>(WIN_H - 46)},
+                   isReloading ? sf::Color{255, 214, 96} : (curAmmo == 0 ? sf::Color{255, 92, 82} : sf::Color{255, 224, 128}), 11);
 
         sf::Sprite keyIcon(assets_.keyTex);
         keyIcon.setPosition({340.f, static_cast<float>(WIN_H - 50)});
@@ -3617,9 +3923,27 @@ private:
                                                      : sf::Color{255, 68, 62};
         drawUiText(alarmTxt, {WIN_W * 0.5f, 52.f}, alarmCol, 15, true);
 
-        if (net_.role == NetRole::Client && net_.timeSincePeerPkt > 2.5f) {
-            drawUiText("HOST DISCONNECTED — PRESS PAUSE [||] FOR MENU",
-                       {WIN_W * 0.5f, 108.f}, {255, 86, 72}, 18, true);
+        if (net_.role == NetRole::Host && player_.downed && !partner_.downed) {
+            drawUiText("DOWNED — SPECTATING P2 (STAY ALIVE TO CLEAR FLOOR!)",
+                       {WIN_W * 0.5f, 82.f}, {255, 196, 86}, 17, true);
+        } else if (net_.role == NetRole::Client && partner_.downed && !player_.downed) {
+            drawUiText("DOWNED — SPECTATING P1 (STAY ALIVE TO CLEAR FLOOR!)",
+                       {WIN_W * 0.5f, 82.f}, {255, 196, 86}, 17, true);
+        }
+
+        if (net_.role == NetRole::Client && (hostLeftGame_ || net_.timeSincePeerPkt > PEER_STALE_SEC)) {
+            const std::string netBanner = hostLeftGame_
+                ? "HOST CLOSED SESSION — PRESS PAUSE [||] FOR MENU"
+                : ("RECONNECTING TO HOST... (" + std::to_string(static_cast<int>(net_.timeSincePeerPkt)) + "s)");
+            drawUiText(netBanner, {WIN_W * 0.5f, 108.f},
+                       hostLeftGame_ ? sf::Color{255, 86, 72} : sf::Color{255, 196, 86}, 18, true);
+        } else if (net_.role == NetRole::Host && hasSavedPartner_ && !net_.peerConnected) {
+            drawUiText("P2 DISCONNECTED — WAITING TO RECONNECT (SAME IP/PORT)",
+                       {WIN_W * 0.5f, 108.f}, {255, 196, 86}, 15, true);
+        } else if (reconnectToastTimer_ > 0.f && !reconnectToast_.empty()) {
+            const float a = std::min(1.f, reconnectToastTimer_);
+            drawUiText(reconnectToast_, {WIN_W * 0.5f, 108.f},
+                       {118, 255, 224, static_cast<std::uint8_t>(a * 255.f)}, 17, true);
         }
 
         if (player_.comboHits >= 2) {
@@ -3762,19 +4086,22 @@ private:
         pd.setFillColor({110, 255, 168});
         window_.draw(pd);
 
-        if (net_.role != NetRole::Solo && net_.peerConnected) {
+        if (net_.role != NetRole::Solo && (net_.peerConnected || hasSavedPartner_)) {
             const int qtx = static_cast<int>(partner_.pos.x) / TILE_SIZE;
             const int qty = static_cast<int>(partner_.pos.y) / TILE_SIZE;
             sf::RectangleShape qd({cell + 2.f, cell + 2.f});
             qd.setPosition({ox + qtx * cell - 1.f, oy + qty * cell - 1.f});
-            qd.setFillColor({118, 224, 255});
+            qd.setFillColor(net_.peerConnected ? sf::Color{118, 224, 255} : sf::Color{255, 196, 86, 150});
             window_.draw(qd);
 
-            const bool lost = (net_.timeSincePeerPkt > 2.0f);
-            const std::string pingTxt = lost ? "LAG: CONNECTION LOST"
+            const bool offline = !net_.peerConnected;
+            const bool lost = (net_.timeSincePeerPkt > PEER_STALE_SEC);
+            const std::string pingTxt = offline ? "P2 OFFLINE (WAIT)"
+                                      : lost ? "RECONNECTING..."
                                       : (net_.pingMs < 0) ? "PING: -- ms"
                                                           : ("PING: " + std::to_string(net_.pingMs) + " ms");
-            const sf::Color pingCol = lost ? sf::Color{255, 68, 62}
+            const sf::Color pingCol = offline ? sf::Color{255, 196, 86}
+                                    : lost ? sf::Color{255, 86, 68}
                                     : (net_.pingMs < 0) ? sf::Color{198, 208, 228}
                                     : (net_.pingMs < 60) ? sf::Color{96, 255, 178}
                                     : (net_.pingMs < 140) ? sf::Color{255, 214, 72}
@@ -3791,22 +4118,33 @@ private:
             menuSubPage_ = 0;
             audio_.play(Sfx::Swap, 44.f);
         } else if (menuSubPage_ == 3) {
-            // Host lobby: top button START, bottom button CANCEL
+            // Host Co-Op lobby: [0] START NOW, [1] CREATE ROOM CODE, [2] CANCEL
             if (keypadRects_.size() >= 1 && keypadRects_[0].contains(mp)) {
-                if (net_.peerConnected) net_.sendWelcome(runId_, net_.floorSeed, floor_);
+                if (net_.peerConnected) {
+                    net_.sendWelcome(runId_, net_.floorSeed, floor_, false, true,
+                                     player_.pos.x, player_.pos.y, partner_.pos.x, partner_.pos.y);
+                }
                 mode_ = GameMode::Playing;
             } else if (keypadRects_.size() >= 2 && keypadRects_[1].contains(mp)) {
+                net_.startRelayHost();
+                audio_.play(Sfx::Swap, 48.f);
+            } else if (keypadRects_.size() >= 3 && keypadRects_[2].contains(mp)) {
                 net_.close();
                 menuSubPage_ = 0;
             }
         } else if (menuSubPage_ == 4) {
-            // Touch-friendly IP Keypad: 0-9, ., DEL, JOIN, BACK
+            // Touch-friendly IP / Room-Code Keypad: 0-9, ., DEL, JOIN, BACK
+            // Auto-detect: 4 chars with NO dot -> Online Relay Room Code; otherwise direct UDP IP!
             const char* keys[] = {"1","2","3","4","5","6","7","8","9",".","0","DEL","JOIN","BACK"};
             for (std::size_t i = 0; i < keypadRects_.size() && i < 14; ++i) {
                 if (!keypadRects_[i].contains(mp)) continue;
                 audio_.play(Sfx::Swap, 38.f);
                 if (i == 11) { if (!joinIp_.empty()) joinIp_.pop_back(); }
-                else if (i == 12) { net_.startClient(joinIp_); }
+                else if (i == 12) {
+                    const bool isRoomCode = (joinIp_.size() == 4 && joinIp_.find('.') == std::string::npos);
+                    if (isRoomCode) net_.startRelayClient(joinIp_);
+                    else net_.startClient(joinIp_);
+                }
                 else if (i == 13) { net_.close(); menuSubPage_ = 0; }
                 else if (joinIp_.size() < 20) { joinIp_ += keys[i]; }
                 break;
@@ -3821,25 +4159,60 @@ private:
         }
     }
 
+    void handleHostJoin(std::uint32_t joinToken) {
+        const bool isRejoin = (hasSavedPartner_ && joinToken != 0u && joinToken == savedPartnerToken_);
+        if (isRejoin) {
+            if (dungeon_.rectCollidesSolid(partner_.bounds())) {
+                partner_.pos = dungeon_.findSafeSpawnNear(player_.pos, partner_.halfSize, {26.f, 0.f});
+            }
+            partner_.vel = {0.f, 0.f};
+            partner_.invulnTimer = 1.6f;
+            reconnectToast_ = "P2 RECONNECTED!";
+            reconnectToastTimer_ = 2.4f;
+            addFloat("P2 RECONNECTED!", partner_.pos + sf::Vector2f{0.f, -26.f}, {118, 255, 224}, 15);
+            audio_.play(Sfx::Buy, 60.f, 1.15f);
+        } else {
+            const bool replacingDifferent = hasSavedPartner_;
+            if (replacingDifferent) {
+                partner_ = Player{};
+            }
+            partner_.pos = dungeon_.findSafeSpawnNear(player_.pos, partner_.halfSize, {26.f, 0.f});
+            partner_.vel = {0.f, 0.f};
+            partner_.hp = partner_.maxHp;
+            partner_.displayHp = static_cast<float>(partner_.maxHp);
+            partner_.carryingBody = false;
+            partner_.invulnTimer = 1.6f;
+            savedPartnerToken_ = joinToken;
+            hasSavedPartner_ = true;
+            reconnectToast_ = "P2 JOINED!";
+            reconnectToastTimer_ = 2.2f;
+            addFloat("P2 JOINED!", partner_.pos + sf::Vector2f{0.f, -26.f}, {118, 255, 224}, 15);
+            audio_.play(Sfx::Buy, 66.f);
+        }
+        remoteIn_ = RemoteInput{};
+        remoteActionLatch_ = 0;
+        forceFullSync_ = true;
+        spawnBurst(partner_.pos, {118, 248, 224}, 18, 130.f, true);
+        net_.sendWelcome(runId_, net_.floorSeed, floor_, isRejoin, true,
+                         player_.pos.x, player_.pos.y, partner_.pos.x, partner_.pos.y);
+        net_.sendSnapshot(buildSnapshot());
+    }
+
     void pollLobbyNet(float dt) {
         if (net_.role == NetRole::Solo) return;
         const auto res = net_.poll();
         if (net_.role == NetRole::Host && res.gotJoin) {
-            net_.sendWelcome(runId_, net_.floorSeed, floor_);
-            audio_.play(Sfx::Buy, 66.f);
+            handleHostJoin(res.joinToken);
             // Auto-start co-op once partner connects!
             mode_ = GameMode::Playing;
         } else if (net_.role == NetRole::Client) {
             if (res.gotWelcome) {
-                lastRxRunId_ = res.welcomeRunId;
-                runId_ = res.welcomeRunId;
-                lastRxSnapSeq_ = 0;
-                loadFloor(res.welcomeFloor, false, res.welcomeSeed);
+                applyWelcome(res);
                 mode_ = GameMode::Playing;
                 audio_.play(Sfx::Stairs, 62.f, 1.15f);
             } else {
                 joinRetryTimer_ += dt;
-                if (joinRetryTimer_ >= 0.7f) {
+                if (joinRetryTimer_ >= RECONNECT_RETRY_SEC) {
                     joinRetryTimer_ = 0.f;
                     net_.sendJoin();
                 }
@@ -3847,17 +4220,57 @@ private:
         }
     }
 
+    void applyWelcome(const NetSession::PollResult& res) {
+        hostLeftGame_ = false;
+        const bool isNewRunOrMap = (res.welcomeRunId != runId_ || res.welcomeFloor != floor_ || res.welcomeSeed != net_.floorSeed);
+        lastRxRunId_ = res.welcomeRunId;
+        runId_ = res.welcomeRunId;
+        lastRxSnapSeq_ = 0;
+        snapNextPartnerPos_ = true;
+        snapNextPlayerPos_ = true;
+        pendingTouch_ = InputState{};
+        if (!res.welcomeReconnect || isNewRunOrMap) {
+            if (isNewRunOrMap) runTimer_ = 0.f;
+            loadFloor(res.welcomeFloor, false, res.welcomeSeed);
+        }
+        if (res.hasSpawnPos) {
+            player_.pos = {res.welcomeP1X, res.welcomeP1Y};
+            partner_.pos = {res.welcomeP2X, res.welcomeP2Y};
+            player_.vel = {0.f, 0.f};
+            partner_.vel = {0.f, 0.f};
+            camPos_ = partner_.pos;
+            dungeon_.updateExplored(player_.pos, 6);
+            dungeon_.updateExplored(partner_.pos, 6);
+        }
+        reconnectToast_ = res.welcomeReconnect ? "RECONNECTED TO HOST!" : "CONNECTED!";
+        reconnectToastTimer_ = 2.2f;
+    }
+
     void requestCoopRestart() {
         if (net_.role == NetRole::Client) {
+            if (mode_ == GameMode::GameOver && p2ReadyRestart_) return;
+            p2ReadyRestart_ = true;
             net_.sendRestartRequest();
-            addFloat("WAITING FOR HOST...", partner_.pos, {255, 224, 112}, 15);
+            addFloat(mode_ == GameMode::GameOver ? "OK SENT — WAITING FOR P1" : "WAITING FOR HOST...",
+                     partner_.pos, {118, 255, 214}, 15);
             return;
         }
+        // In Co-Op GameOver with a live connected partner: require BOTH players to press OK!
+        if (mode_ == GameMode::GameOver && net_.role == NetRole::Host && net_.peerConnected) {
+            p1ReadyRestart_ = true;
+            if (!p2ReadyRestart_) {
+                audio_.play(Sfx::Swap, 54.f, 1.1f);
+                net_.sendSnapshot(buildSnapshot());
+                return;
+            }
+        }
+        p1ReadyRestart_ = false;
+        p2ReadyRestart_ = false;
         ++runId_;
         txSnapSeq_ = 0;
+        forceFullSync_ = true;
         startNewRun(false);
         if (net_.role == NetRole::Host && net_.peerConnected) {
-            net_.sendWelcome(runId_, net_.floorSeed, floor_);
             net_.sendSnapshot(buildSnapshot());
         }
     }
@@ -3866,14 +4279,39 @@ private:
         net_.timeSincePeerPkt += dt;
         const std::uint32_t nowMs = static_cast<std::uint32_t>(pingClock_.getElapsedTime().asMilliseconds());
         const auto res = net_.poll(nowMs);
+        if (res.gotLeave) {
+            remoteIn_ = RemoteInput{};
+            remoteActionLatch_ = 0;
+            reconnectToast_ = "P2 LEFT — CAN REJOIN ANYTIME";
+            reconnectToastTimer_ = 2.6f;
+            addFloat("P2 LEFT", partner_.pos + sf::Vector2f{0.f, -24.f}, {255, 196, 86}, 14);
+        }
         if (res.gotJoin) {
-            net_.sendWelcome(runId_, net_.floorSeed, floor_);
+            handleHostJoin(res.joinToken);
+        }
+        if (res.gotReconnectInput) {
+            partner_.invulnTimer = std::max(partner_.invulnTimer, 1.0f);
+            forceFullSync_ = true;
+            reconnectToast_ = "P2 RECONNECTED!";
+            reconnectToastTimer_ = 2.0f;
+            addFloat("P2 BACK!", partner_.pos + sf::Vector2f{0.f, -24.f}, {118, 255, 224}, 14);
+            net_.sendSnapshot(buildSnapshot());
         }
         if (res.gotRestart) {
+            if (mode_ == GameMode::GameOver) {
+                p2ReadyRestart_ = true;
+                audio_.play(Sfx::Swap, 54.f, 1.2f);
+                if (!p1ReadyRestart_) {
+                    net_.sendSnapshot(buildSnapshot());
+                    return;
+                }
+            }
+            p1ReadyRestart_ = false;
+            p2ReadyRestart_ = false;
             ++runId_;
             txSnapSeq_ = 0;
+            forceFullSync_ = true;
             startNewRun(false);
-            net_.sendWelcome(runId_, net_.floorSeed, floor_);
             net_.sendSnapshot(buildSnapshot());
             return;
         }
@@ -3881,10 +4319,22 @@ private:
             applyUpgradeToPlayer(partner_, static_cast<int>(res.pickId));
             spawnBurst(partner_.pos, {118, 248, 224}, 20, 140.f, true);
         }
+        if (res.gotShopBuy) {
+            applyShopAction(partner_, static_cast<int>(res.shopItem), true);
+            if (net_.peerConnected) net_.sendSnapshot(buildSnapshot());
+        }
         if (res.gotInput && mode_ == GameMode::Playing) {
             remoteIn_ = res.input;
-            // Latch one-shot action bits (bits 1..6: fire, knife, bomb, dash, interact, potion)
-            remoteActionLatch_ |= (res.input.mask & 0x7eu);
+            // Latch one-shot action bits (bits 1..6 + bit 8 reload)
+            remoteActionLatch_ |= (res.input.mask & 0x17eu);
+        }
+        if (net_.peerConnected && net_.timeSincePeerPkt >= PEER_TIMEOUT_SEC) {
+            net_.markPeerTimedOut();
+            remoteIn_ = RemoteInput{};
+            remoteActionLatch_ = 0;
+            reconnectToast_ = "P2 DISCONNECTED — WAITING TO REJOIN";
+            reconnectToastTimer_ = 2.8f;
+            addFloat("P2 OFFLINE", partner_.pos + sf::Vector2f{0.f, -24.f}, {255, 118, 96}, 14);
         }
         pingTimer_ += dt;
         if (pingTimer_ >= 0.5f && net_.peerConnected) {
@@ -3908,6 +4358,20 @@ private:
         if (partnerInteractCd_ > 0.f) partnerInteractCd_ -= dt;
         if (partner_.muzzleFlash > 0.f) partner_.muzzleFlash = std::max(0.f, partner_.muzzleFlash - dt * 10.f);
         if (partner_.attackTimer > 0.f) partner_.attackTimer -= dt;
+        if (partner_.reloadTimer > 0.f) {
+            partner_.reloadTimer -= dt;
+            if (partner_.reloadTimer <= 0.f) {
+                partner_.reloadTimer = 0.f;
+                const auto gi = static_cast<std::size_t>(std::clamp(partner_.currentGun, 0, 3));
+                const GunDef gun = getGuns()[gi];
+                const int take = std::min(gun.maxMag - partner_.ammo, partner_.reserveAmmo);
+                if (take > 0) {
+                    partner_.ammo += take;
+                    partner_.reserveAmmo -= take;
+                    audio_.play(Sfx::Ammo, 56.f, 1.24f);
+                }
+            }
+        }
 
         // Compute partner shadow exposure for hiding bodies in dark corners
         float pExp = partner_.sneaking ? 0.14f : 0.30f;
@@ -3931,14 +4395,49 @@ private:
         const std::uint16_t act = remoteActionLatch_;
         remoteActionLatch_ = 0;
 
-        if ((act & (1u << 1)) && partner_.gunCooldown <= 0.f && !partner_.carryingBody) {
-            partner_.gunCooldown = 0.36f;
-            partner_.muzzleFlash = 1.f;
-            const sf::Vector2f spawn = partner_.pos + partner_.aimDir * 14.f;
-            projectiles_.push_back({spawn, partner_.aimDir * 500.f, 3.8f, partner_.attack, 1.8f,
-                                    {118, 224, 255}, true, spawn, 175.f, 300.f});
-            audio_.play(Sfx::SilentShot, 48.f, 1.08f);
-            emitSound(partner_.pos, 86.f, false);
+        if ((act & (1u << 8)) && partner_.reloadTimer <= 0.f && !partner_.carryingBody) {
+            const auto gi = static_cast<std::size_t>(std::clamp(partner_.currentGun, 0, 3));
+            const GunDef gun = getGuns()[gi];
+            if (partner_.ammo < gun.maxMag && partner_.reserveAmmo > 0) {
+                partner_.reloadTimer = gun.reloadTime;
+                partner_.reloadDuration = gun.reloadTime;
+                audio_.play(Sfx::Swap, 46.f, 0.8f);
+            }
+        }
+        if ((act & (1u << 1)) && partner_.reloadTimer <= 0.f && partner_.gunCooldown <= 0.f && !partner_.carryingBody) {
+            if (partner_.ammo <= 0) {
+                const auto gi = static_cast<std::size_t>(std::clamp(partner_.currentGun, 0, 3));
+                if (partner_.reserveAmmo > 0) {
+                    partner_.reloadTimer = getGuns()[gi].reloadTime;
+                    partner_.reloadDuration = getGuns()[gi].reloadTime;
+                    audio_.play(Sfx::Swap, 46.f, 0.8f);
+                } else {
+                    audio_.play(Sfx::EmptyClick, 46.f);
+                }
+                partner_.gunCooldown = 0.28f;
+            } else {
+                const auto gi = static_cast<std::size_t>(std::clamp(partner_.currentGun, 0, 3));
+                const GunDef gun = getGuns()[gi];
+                partner_.ammo -= 1;
+                partner_.gunAmmo[gi] = partner_.ammo;
+                partner_.gunCooldown = gun.fireCd;
+                partner_.muzzleFlash = 1.f;
+                const sf::Vector2f spawn = partner_.pos + partner_.aimDir * 14.f;
+                const int baseDmg = std::max(1, static_cast<int>(partner_.attack * gun.dmgMult));
+                const float baseAng = std::atan2(partner_.aimDir.y, partner_.aimDir.x);
+                for (int p = 0; p < gun.pellets; ++p) {
+                    const float off = (gun.pellets > 1)
+                        ? (static_cast<float>(p) / static_cast<float>(gun.pellets - 1) - 0.5f) * gun.spread
+                        : rng_.rangeFloat(-gun.spread * 0.5f, gun.spread * 0.5f);
+                    const float a = baseAng + off;
+                    const sf::Vector2f dir{std::cos(a), std::sin(a)};
+                    projectiles_.push_back({spawn, dir * gun.speed, 3.8f, baseDmg, 1.8f, gun.tracerColor, true,
+                                            spawn, gun.optRange, gun.maxRange});
+                }
+                audio_.play(partner_.currentGun == 2 ? Sfx::Shotgun : Sfx::SilentShot,
+                            partner_.currentGun == 2 ? 70.f : 48.f, 1.05f);
+                emitSound(partner_.pos, gun.noiseRadius, partner_.currentGun == 2, gun.tracerColor);
+            }
         }
         if ((act & (1u << 2)) && partner_.knifeCooldown <= 0.f && !partner_.carryingBody) {
             partner_.knifeCooldown = 0.32f;
@@ -4067,7 +4566,10 @@ private:
         s.floorNum = floor_;
         s.hauntAlert = hauntAlert_;
         s.stairsOpen = dungeon_.stairsUnlocked ? 1 : 0;
-        s.gameMode = (mode_ == GameMode::GameOver) ? 1 : 0;
+        s.gameMode = static_cast<std::uint8_t>(
+            ((mode_ == GameMode::GameOver) ? 1u : 0u) |
+            (p1ReadyRestart_ ? 2u : 0u) |
+            (p2ReadyRestart_ ? 4u : 0u));
 
         auto packP = [](const Player& p) {
             NetPlayerState np;
@@ -4075,14 +4577,19 @@ private:
             np.hp = p.hp; np.maxHp = p.maxHp;
             np.gold = p.gold; np.kills = p.kills;
             np.xp = p.xp; np.xpNext = p.xpNext;
-            np.ammo = static_cast<std::uint8_t>(p.ammo);
+            np.ammo = static_cast<std::uint8_t>(std::clamp(p.ammo, 0, 255));
+            np.reserveAmmo = static_cast<std::uint8_t>(std::clamp(p.reserveAmmo, 0, 255));
             np.gun = static_cast<std::uint8_t>(p.currentGun);
             np.bombs = static_cast<std::uint8_t>(p.bombs);
             np.potions = static_cast<std::uint8_t>(p.potions);
             np.level = static_cast<std::uint8_t>(p.level);
             np.flags = static_cast<std::uint8_t>(
                 (p.sneaking ? 1 : 0) | (p.carryingBody ? 2 : 0) | (p.hasKey ? 4 : 0) |
-                (p.muzzleFlash > 0.1f ? 8 : 0) | (p.attackTimer > 0.f ? 16 : 0) | (p.facingLeft ? 32 : 0));
+                (p.muzzleFlash > 0.1f ? 8 : 0) | (p.attackTimer > 0.f ? 16 : 0) |
+                (p.facingLeft ? 32 : 0) | (p.reloadTimer > 0.f ? 64 : 0) | (p.downed ? 128 : 0));
+            np.unlockedMask = static_cast<std::uint8_t>(
+                (p.gunUnlocked[0] ? 1u : 0u) | (p.gunUnlocked[1] ? 2u : 0u) |
+                (p.gunUnlocked[2] ? 4u : 0u) | (p.gunUnlocked[3] ? 8u : 0u));
             np.carriedKind = static_cast<std::uint8_t>(p.carriedKind);
             return np;
         };
@@ -4093,8 +4600,11 @@ private:
         for (const auto& c : dungeon_.crates) s.crateBroken.push_back(c.broken ? 1 : 0);
         for (const auto& c : dungeon_.chests) s.chestOpen.push_back(c.opened ? 1 : 0);
         for (const auto& sh : dungeon_.shrines) s.shrineUsed.push_back(sh.used ? 1 : 0);
-        // Send full minimap bitset every 4th snapshot (~5 Hz) to stay safely under Wi-Fi UDP MTU!
-        if ((s.seq % 4u) == 0u) s.exploredBits = dungeon_.exportExploredBits();
+        // Send full minimap bitset every 4th snapshot (~5 Hz) or immediately after reconnect/restart!
+        if (forceFullSync_ || (s.seq % 4u) == 0u) {
+            s.exploredBits = dungeon_.exportExploredBits();
+            forceFullSync_ = false;
+        }
         s.sfxEvents = audio_.drainNetEvents();
         for (const auto& ep : enemies_) {
             NetEnemyState ne;
@@ -4147,12 +4657,14 @@ private:
         const bool sneakNow = sf::Keyboard::isKeyPressed(sf::Keyboard::Key::C) ||
                               sf::Keyboard::isKeyPressed(sf::Keyboard::Key::LControl) ||
                               touch_.isSneaking();
-        if (mode_ == GameMode::Playing) {
+        if (mode_ == GameMode::Playing && !hostLeftGame_) {
             partner_.sneaking = sneakNow;
             float spd = sneakNow ? partner_.moveSpeed * 0.56f : partner_.moveSpeed;
             if (partner_.carryingBody) spd *= 0.72f;
-            dungeon_.moveAndCollide(partner_.pos, partner_.halfSize, mvNorm * spd * dt);
-            dungeon_.updateExplored(partner_.pos, 6);
+            if (net_.timeSincePeerPkt < PEER_TIMEOUT_SEC) {
+                dungeon_.moveAndCollide(partner_.pos, partner_.halfSize, mvNorm * spd * dt);
+                dungeon_.updateExplored(partner_.pos, 6);
+            }
 
             if (TouchControls::enabled() && touch_.hasAim()) {
                 partner_.aimDir = touch_.aimVector();
@@ -4167,6 +4679,17 @@ private:
             partner_.facingLeft = partner_.aimDir.x < -0.1f;
         }
 
+        // Handle Client-side UI buttons (SHOP & SWAP GUN) immediately so APK buttons always respond!
+        if (mode_ == GameMode::Playing && pendingTouch_.shop) {
+            pendingTouch_.shop = false;
+            mode_ = GameMode::Shop;
+            audio_.play(Sfx::Swap, 46.f, 1.f, false);
+        }
+        if (mode_ == GameMode::Playing && pendingTouch_.swapGun) {
+            pendingTouch_.swapGun = false;
+            cycleGun();
+        }
+
         // Play INSTANT local visual & audio feedback on Client for PUBG-style responsiveness!
         if (mode_ == GameMode::Playing) {
             if (pendingTouch_.knife) {
@@ -4175,17 +4698,37 @@ private:
                 partner_.attackTimer = 0.14f;
                 audio_.play(Sfx::Swing, 58.f, 1.25f, false);
             }
+            if (pendingTouch_.reload && partner_.reloadTimer <= 0.f && !partner_.carryingBody) {
+                const auto gi = static_cast<std::size_t>(std::clamp(partner_.currentGun, 0, 3));
+                const GunDef gun = getGuns()[gi];
+                if (partner_.ammo < gun.maxMag && partner_.reserveAmmo > 0) {
+                    partner_.reloadTimer = gun.reloadTime;
+                    partner_.reloadDuration = gun.reloadTime;
+                    spawnEmptyMagDrop(partner_.pos, partner_.aimDir, partner_.facingLeft);
+                    audio_.play(Sfx::Swap, 54.f, 0.78f, false);
+                }
+            }
             if (pendingTouch_.fire) {
-                partner_.muzzleFlash = 1.f;
-                audio_.play(Sfx::SilentShot, 60.f, 1.05f, false);
+                if (partner_.ammo > 0 && partner_.reloadTimer <= 0.f) {
+                    partner_.muzzleFlash = 1.f;
+                    audio_.play(Sfx::SilentShot, 60.f, 1.05f, false);
+                } else if (partner_.reloadTimer <= 0.f && partner_.reserveAmmo > 0) {
+                    const auto gi = static_cast<std::size_t>(std::clamp(partner_.currentGun, 0, 3));
+                    const GunDef gun = getGuns()[gi];
+                    partner_.reloadTimer = gun.reloadTime;
+                    partner_.reloadDuration = gun.reloadTime;
+                    spawnEmptyMagDrop(partner_.pos, partner_.aimDir, partner_.facingLeft);
+                    audio_.play(Sfx::Swap, 54.f, 0.78f, false);
+                }
             }
         }
 
         const bool hasUrgentAction = pendingTouch_.fire || pendingTouch_.knife || pendingTouch_.bomb ||
-                                     pendingTouch_.dash || pendingTouch_.interact || pendingTouch_.potion;
+                                     pendingTouch_.dash || pendingTouch_.interact || pendingTouch_.potion ||
+                                     pendingTouch_.reload;
         netSendTimer_ += dt;
         // Send IMMEDIATELY on any button tap (0ms wait!), otherwise 30 Hz stream!
-        if (mode_ == GameMode::Playing && (hasUrgentAction || netSendTimer_ >= 0.033f)) {
+        if (mode_ == GameMode::Playing && !partner_.downed && (hasUrgentAction || netSendTimer_ >= 0.033f)) {
             netSendTimer_ = 0.f;
             RemoteInput in;
             in.moveX = mvNorm.x; in.moveY = mvNorm.y;
@@ -4199,12 +4742,36 @@ private:
             if (sf::Keyboard::isKeyPressed(sf::Keyboard::Key::LShift) || pendingTouch_.dash) mask |= (1u << 4);
             if (sf::Keyboard::isKeyPressed(sf::Keyboard::Key::E) || pendingTouch_.interact) mask |= (1u << 5);
             if (sf::Keyboard::isKeyPressed(sf::Keyboard::Key::Q) || pendingTouch_.potion) mask |= (1u << 6);
+            if (sf::Keyboard::isKeyPressed(sf::Keyboard::Key::R) || pendingTouch_.reload) mask |= (1u << 8);
             in.mask = mask;
             pendingTouch_ = InputState{};
             net_.sendInput(in);
         }
 
+        // Auto-reconnect mid-game if Host stopped answering (handles Wi-Fi drops, NAT changes & Host restart!)
+        if (!hostLeftGame_ && net_.timeSincePeerPkt >= PEER_STALE_SEC) {
+            if (net_.timeSincePeerPkt >= PEER_TIMEOUT_SEC && net_.peerConnected) {
+                net_.markPeerTimedOut();
+            }
+            joinRetryTimer_ += dt;
+            if (joinRetryTimer_ >= RECONNECT_RETRY_SEC) {
+                joinRetryTimer_ = 0.f;
+                net_.sendJoin();
+            }
+        } else {
+            joinRetryTimer_ = 0.f;
+        }
+
         const auto res = net_.poll(nowMs);
+        if (res.gotLeave) {
+            hostLeftGame_ = true;
+            reconnectToast_ = "HOST CLOSED SESSION";
+            reconnectToastTimer_ = 4.0f;
+        }
+        if (res.gotWelcome) {
+            applyWelcome(res);
+            audio_.play(Sfx::Buy, 60.f, 1.15f, false);
+        }
         if (res.gotLevelUpOffer) {
             const auto pool = upgradePool();
             currentUpgrades_.clear();
@@ -4221,10 +4788,16 @@ private:
     void applySnapshot(const NetSnapshot& s) {
         // Strict runId + seq ordering: stale packets from an old dead run can NEVER revert the map!
         if (s.runId < lastRxRunId_) return;
+        bool snappedRespawn = false;
         if (s.runId > lastRxRunId_) {
             lastRxRunId_ = s.runId;
             runId_ = s.runId;
             lastRxSnapSeq_ = 0;
+            runTimer_ = 0.f;
+            snapNextPlayerPos_ = true;
+            snapNextPartnerPos_ = true;
+            pendingTouch_ = InputState{};
+            snappedRespawn = true;
             loadFloor(s.floorNum, false, s.seed);
         } else if (s.seq != 0 && s.seq < lastRxSnapSeq_) {
             return;
@@ -4232,12 +4805,25 @@ private:
         lastRxSnapSeq_ = s.seq;
 
         if (s.floorNum != floor_ || s.seed != net_.floorSeed) {
+            snapNextPlayerPos_ = true;
+            snapNextPartnerPos_ = true;
+            pendingTouch_ = InputState{};
+            snappedRespawn = true;
             loadFloor(s.floorNum, true, s.seed);
         }
-        if (s.gameMode == 1) {
+        const bool isGameOver = (s.gameMode & 1u) != 0u;
+        p1ReadyRestart_ = (s.gameMode & 2u) != 0u;
+        p2ReadyRestart_ = (s.gameMode & 4u) != 0u;
+        if (isGameOver) {
             mode_ = GameMode::GameOver;
-        } else if (mode_ == GameMode::GameOver && s.gameMode == 0) {
+        } else if (mode_ == GameMode::GameOver) {
             mode_ = GameMode::Playing;
+            p1ReadyRestart_ = false;
+            p2ReadyRestart_ = false;
+            snapNextPlayerPos_ = true;
+            snapNextPartnerPos_ = true;
+            pendingTouch_ = InputState{};
+            snappedRespawn = true;
         }
         hauntAlert_ = s.hauntAlert;
         if (s.stairsOpen && !dungeon_.stairsUnlocked) dungeon_.unlockStairs();
@@ -4252,17 +4838,27 @@ private:
             }
         }
 
-        auto unpackP = [](Player& p, const NetPlayerState& np, bool isLocalPredicted) {
+        auto unpackP = [this](Player& p, const NetPlayerState& np, bool isLocalPredicted) {
             const sf::Vector2f target{np.x, np.y};
             const float d2 = distSq(p.pos, target);
             if (isLocalPredicted) {
-                // Keep locally predicted movement silky-smooth! Only reconcile large drift.
-                if (d2 > 96.f * 96.f) p.pos = target;
-                else if (d2 > 18.f * 18.f) p.pos += (target - p.pos) * 0.16f;
+                // Snap cleanly right after respawn/reconnect; otherwise keep predicted movement silky-smooth!
+                if (snapNextPartnerPos_ || d2 > 96.f * 96.f) {
+                    p.pos = target;
+                    p.vel = {0.f, 0.f};
+                    snapNextPartnerPos_ = false;
+                } else if (d2 > 18.f * 18.f) {
+                    p.pos += (target - p.pos) * 0.16f;
+                }
             } else {
-                // Remote player interpolation
-                if (d2 > 96.f * 96.f) p.pos = target;
-                else p.pos += (target - p.pos) * 0.45f;
+                // Remote player interpolation (snap on respawn/floor change!)
+                if (snapNextPlayerPos_ || d2 > 96.f * 96.f) {
+                    p.pos = target;
+                    p.vel = {0.f, 0.f};
+                    snapNextPlayerPos_ = false;
+                } else {
+                    p.pos += (target - p.pos) * 0.45f;
+                }
                 p.aimDir = {np.aimX, np.aimY};
                 p.sneaking = (np.flags & 1) != 0;
                 p.facingLeft = (np.flags & 32) != 0;
@@ -4271,14 +4867,34 @@ private:
             p.displayHp += (static_cast<float>(p.hp) - p.displayHp) * 0.35f;
             p.gold = np.gold; p.kills = np.kills; p.level = np.level;
             p.xp = np.xp; p.xpNext = std::max(1, np.xpNext);
-            p.ammo = np.ammo; p.currentGun = np.gun; p.bombs = np.bombs; p.potions = np.potions;
+            p.ammo = np.ammo; p.reserveAmmo = np.reserveAmmo;
+            p.currentGun = np.gun; p.bombs = np.bombs; p.potions = np.potions;
             p.carryingBody = (np.flags & 2) != 0;
             p.hasKey = (np.flags & 4) != 0; p.muzzleFlash = (np.flags & 8) ? 1.f : 0.f;
             p.attackTimer = (np.flags & 16) ? 0.12f : 0.f;
+            const bool remoteReloading = (np.flags & 64) != 0;
+            if (remoteReloading) {
+                if (p.reloadTimer <= 0.f) {
+                    const auto rgi = static_cast<std::size_t>(std::clamp(static_cast<int>(np.gun), 0, 3));
+                    const float rd = getGuns()[rgi].reloadTime;
+                    p.reloadTimer = rd;
+                    p.reloadDuration = rd;
+                    spawnEmptyMagDrop(p.pos, p.aimDir, p.facingLeft);
+                }
+            } else {
+                p.reloadTimer = 0.f;
+            }
+            p.downed = (np.flags & 128) != 0;
+            for (std::size_t gi = 0; gi < 4; ++gi) {
+                p.gunUnlocked[gi] = ((np.unlockedMask & (1u << gi)) != 0u);
+            }
             p.carriedKind = static_cast<EnemyKind>(np.carriedKind);
         };
         unpackP(player_, s.p1, false);
         unpackP(partner_, s.p2, true);
+        if (snappedRespawn) {
+            camPos_ = partner_.pos;
+        }
         dungeon_.updateExplored(player_.pos, 6);
         dungeon_.updateExplored(partner_.pos, 6);
         if (!s.exploredBits.empty()) dungeon_.mergeExploredBits(s.exploredBits);
@@ -4329,18 +4945,19 @@ private:
     }
 
     void drawPartner() {
+        const bool isOfflineGhost = (net_.role == NetRole::Host && !net_.peerConnected);
         sf::CircleShape sh(10.f);
         sh.setScale({1.1f, 0.48f});
         sh.setOrigin({10.f, 10.f});
         sh.setPosition(partner_.pos + sf::Vector2f{0.f, 11.f});
-        sh.setFillColor({0, 0, 0, 108});
+        sh.setFillColor({0, 0, 0, isOfflineGhost ? std::uint8_t{56} : std::uint8_t{108}});
         window_.draw(sh);
 
         sf::Sprite sp(assets_.playerTex);
         sp.setOrigin({12.f, 12.f});
         sp.setPosition(partner_.pos);
         sp.setScale({partner_.facingLeft ? -1.15f : 1.15f, partner_.sneaking ? 1.0f : 1.15f});
-        sp.setColor({118, 214, 255}); // Cool cyan operative tint so P2 stands out!
+        sp.setColor(isOfflineGhost ? sf::Color{118, 214, 255, 115} : sf::Color{118, 214, 255}); // Cool cyan operative tint so P2 stands out!
         window_.draw(sp);
 
         if (partner_.carryingBody) {
@@ -4354,17 +4971,14 @@ private:
             csp.setPosition(partner_.pos + sf::Vector2f{partner_.facingLeft ? 7.f : -7.f, -5.f});
             csp.setRotation(sf::degrees(partner_.facingLeft ? 76.f : -76.f));
             csp.setScale({0.82f, 0.75f});
-            csp.setColor({156, 148, 158, 235});
+            csp.setColor({156, 148, 158, isOfflineGhost ? std::uint8_t{110} : std::uint8_t{235}});
             window_.draw(csp);
         } else {
-            sf::Sprite wp(partner_.attackTimer > 0.f ? assets_.knifeTex : assets_.gunTex);
-            wp.setOrigin({4.f, 5.f});
-            wp.setPosition(partner_.pos + partner_.aimDir * 7.f);
-            wp.setRotation(sf::degrees(std::atan2(partner_.aimDir.y, partner_.aimDir.x) * (180.f / PI)));
-            wp.setScale({1.02f, partner_.facingLeft ? -1.02f : 1.02f});
-            window_.draw(wp);
+            drawWeaponAndReloadAnim(partner_, isOfflineGhost);
         }
-        drawWorldText("P2", partner_.pos + sf::Vector2f{0.f, -24.f}, {118, 242, 255}, 12);
+        drawWorldText(isOfflineGhost ? "P2 OFFLINE" : (partner_.downed ? "P2 DOWN" : (partner_.reloadTimer > 0.f ? "P2 RLD" : "P2")),
+                      partner_.pos + sf::Vector2f{0.f, -24.f},
+                      isOfflineGhost ? sf::Color{255, 196, 86} : (partner_.downed ? sf::Color{255, 96, 92} : sf::Color{118, 242, 255}), 12);
     }
 
     void activateMenuItem(int idx) {
@@ -4374,6 +4988,7 @@ private:
             audio_.play(Sfx::Stairs, 60.f, 1.15f);
         } else if (idx == 1) {
             net_.startHost();
+            net_.queryStun(); // Auto-discover public IP:port via free Google STUN!
             menuSubPage_ = 3;
             audio_.play(Sfx::Swap, 48.f);
         } else if (idx == 2) {
@@ -4450,31 +5065,48 @@ private:
         }
 
         if (menuSubPage_ == 3) {
-            // Host Co-Op Lobby
-            sf::RectangleShape panel({680.f, 360.f});
-            panel.setPosition({(WIN_W - 680.f) * 0.5f, 180.f});
+            // Host Co-Op Lobby (LAN IP + free Google STUN public IP + Online Room-Code Relay!)
+            sf::RectangleShape panel({720.f, 386.f});
+            panel.setPosition({(WIN_W - 720.f) * 0.5f, 166.f});
             panel.setFillColor({16, 16, 26, 244});
             panel.setOutlineThickness(3.f);
             panel.setOutlineColor({118, 248, 224});
             window_.draw(panel);
 
-            drawUiText("HOST CO-OP LOBBY", {WIN_W * 0.5f, 228.f}, {255, 224, 112}, 30, true);
-            drawUiText(net_.statusMsg, {WIN_W * 0.5f, 286.f}, {118, 248, 224}, 20, true);
-            drawUiText("Same Wi-Fi/Hotspot: enter this IP on friend's device.", {WIN_W * 0.5f, 324.f}, {204, 212, 232}, 14, true);
-            drawUiText("Internet: use Tailscale/ZeroTier IP or forward UDP 54000.", {WIN_W * 0.5f, 348.f}, {168, 188, 214}, 14, true);
+            drawUiText("HOST CO-OP LOBBY", {WIN_W * 0.5f, 212.f}, {255, 224, 112}, 30, true);
+            drawUiText(net_.statusMsg, {WIN_W * 0.5f, 264.f}, {118, 248, 224}, 20, true);
+            if (!net_.stunPublicEndpoint.empty()) {
+                drawUiText("STUN PUBLIC: " + net_.stunPublicEndpoint + "  (Direct / Router)",
+                           {WIN_W * 0.5f, 298.f}, {255, 214, 96}, 14, true);
+            } else {
+                drawUiText("LAN Wi-Fi/Hotspot: friend enters the LAN IP above.",
+                           {WIN_W * 0.5f, 298.f}, {204, 212, 232}, 14, true);
+            }
+            const std::string relayHint = net_.relayHost.empty()
+                ? "Online Code: deploy relay/relay_server.py & set relay.cfg"
+                : ("Relay: " + net_.relayHost + ":" + std::to_string(net_.relayPort));
+            drawUiText(relayHint, {WIN_W * 0.5f, 326.f}, {168, 188, 214}, 13, true);
+            if (!net_.roomCode.empty()) {
+                drawUiText("SHARE ROOM CODE:  " + net_.roomCode,
+                           {WIN_W * 0.5f, 362.f}, {96, 255, 196}, 24, true);
+            }
 
             keypadRects_.clear();
-            const char* lbls[] = {"START NOW (SOLO/WAIT)", "CANCEL"};
-            for (int i = 0; i < 2; ++i) {
-                const float x = (WIN_W - 500.f) * 0.5f + i * 260.f;
-                keypadRects_.push_back({{x, 420.f}, {240.f, 52.f}});
-                sf::RectangleShape b({240.f, 52.f});
-                b.setPosition({x, 420.f});
+            const char* lbls[] = {"START NOW", "CREATE ROOM CODE", "CANCEL"};
+            const float bw = 204.f, gap = 18.f;
+            const float sx = (WIN_W - (bw * 3.f + gap * 2.f)) * 0.5f;
+            for (int i = 0; i < 3; ++i) {
+                const float x = sx + i * (bw + gap);
+                keypadRects_.push_back({{x, 424.f}, {bw, 52.f}});
+                sf::RectangleShape b({bw, 52.f});
+                b.setPosition({x, 424.f});
                 b.setFillColor({34, 34, 52, 235});
                 b.setOutlineThickness(2.f);
-                b.setOutlineColor(i == 0 ? sf::Color{118, 248, 224} : sf::Color{255, 118, 96});
+                b.setOutlineColor(i == 0 ? sf::Color{118, 248, 224}
+                                : i == 1 ? sf::Color{255, 214, 72}
+                                         : sf::Color{255, 118, 96});
                 window_.draw(b);
-                drawUiText(lbls[i], {x + 120.f, 446.f}, {255, 248, 238}, 15, true);
+                drawUiText(lbls[i], {x + bw * 0.5f, 450.f}, {255, 248, 238}, 14, true);
             }
             return;
         }
@@ -4488,7 +5120,7 @@ private:
             panel.setOutlineColor({255, 214, 72});
             window_.draw(panel);
 
-            drawUiText("JOIN CO-OP  (UDP 54000)", {WIN_W * 0.5f, 164.f}, {255, 224, 112}, 26, true);
+            drawUiText("JOIN CO-OP  (LAN IP OR 4-CHAR ONLINE CODE)", {WIN_W * 0.5f, 164.f}, {255, 224, 112}, 22, true);
             sf::RectangleShape box({440.f, 50.f});
             box.setPosition({(WIN_W - 440.f) * 0.5f, 198.f});
             box.setFillColor({10, 12, 18});
@@ -4607,14 +5239,15 @@ private:
     }
 
     void drawShopOverlay() {
+        const Player& local = (net_.role == NetRole::Client) ? partner_ : player_;
         sf::RectangleShape dim({static_cast<float>(WIN_W), static_cast<float>(WIN_H)});
         dim.setFillColor({8, 8, 16, 195});
         window_.draw(dim);
 
-        drawUiText("MANOR ARMORY   —   GOLD: " + std::to_string(player_.gold),
+        drawUiText("MANOR ARMORY   —   GOLD: " + std::to_string(local.gold),
                    {WIN_W * 0.5f, 108.f}, {255, 224, 96}, 32, true);
-        drawUiText("Click or press [1]-[7] to buy / equip   ·   [B] or [ESC] to close",
-                   {WIN_W * 0.5f, 148.f}, {198, 212, 232}, 16, true);
+        drawUiText("Tap card / [1]-[7] to buy or equip   ·   Tap outside or [B]/[ESC] to close",
+                   {WIN_W * 0.5f, 148.f}, {198, 212, 232}, 15, true);
 
         shopCardRects_.clear();
         const auto guns = getGuns();
@@ -4641,18 +5274,27 @@ private:
             card.setOutlineColor(border);
             window_.draw(card);
 
-            drawUiText("[" + std::to_string(idx + 1) + "] " + title, {x + cw * 0.5f, y + 34.f}, {255, 248, 238}, 19, true);
-            drawUiText(desc, {x + cw * 0.5f, y + 92.f}, {204, 212, 232}, 15, true);
-            drawUiText(status, {x + cw * 0.5f, y + 146.f}, border, 16, true);
+            drawUiText("[" + std::to_string(idx + 1) + "] " + title, {x + cw * 0.5f, y + 30.f}, {255, 248, 238}, 19, true);
+            if (idx >= 0 && idx < 4) {
+                const sf::Texture& gt = assets_.gunTexSet[static_cast<std::size_t>(idx)];
+                sf::Sprite gs(gt);
+                const auto gsz = gt.getSize();
+                gs.setOrigin({gsz.x * 0.5f, gsz.y * 0.5f});
+                gs.setPosition({x + cw * 0.5f, y + 62.f});
+                gs.setScale({2.6f, 2.6f});
+                window_.draw(gs);
+            }
+            drawUiText(desc, {x + cw * 0.5f, y + (idx < 4 ? 104.f : 92.f)}, {204, 212, 232}, 14, true);
+            drawUiText(status, {x + cw * 0.5f, y + 148.f}, border, 16, true);
         };
 
         for (int i = 0; i < 4; ++i) {
             const auto ui = static_cast<std::size_t>(i);
-            const bool owned = player_.gunUnlocked[ui];
-            const bool eq = (player_.currentGun == i);
-            const bool canBuy = (player_.gold >= guns[ui].price);
+            const bool owned = local.gunUnlocked[ui];
+            const bool eq = (local.currentGun == i);
+            const bool canBuy = (local.gold >= guns[ui].price);
             const std::string st = eq ? "EQUIPPED"
-                                 : owned ? "EQUIP (" + std::to_string(player_.gunAmmo[ui]) + "/" + std::to_string(guns[ui].maxMag) + ")"
+                                 : owned ? (net_.role == NetRole::Client ? "EQUIP" : ("EQUIP (" + std::to_string(local.gunAmmo[ui]) + "/" + std::to_string(guns[ui].maxMag) + ")"))
                                          : (std::to_string(guns[ui].price) + " GOLD");
             const sf::Color bc = eq ? sf::Color{92, 255, 214}
                                : owned ? sf::Color{118, 218, 255}
@@ -4661,10 +5303,10 @@ private:
             drawCard(i, guns[ui].name, guns[ui].desc, st, bc);
         }
 
-        drawCard(4, "AMMO REFILL", "Refill current gun\nmagazine to full", "20 GOLD",
-                 player_.gold >= 20 ? sf::Color{255, 214, 72} : sf::Color{96, 86, 98});
+        drawCard(4, "AMMO REFILL", "Refill mag + spare\nreserve bullets", "20 GOLD",
+                 local.gold >= 20 ? sf::Color{255, 214, 72} : sf::Color{96, 86, 98});
         drawCard(5, "HEALTH TONIC", "+1 Tonic [Q]\nHeals 50% Max HP", "30 GOLD",
-                 player_.gold >= 30 ? sf::Color{126, 255, 198} : sf::Color{96, 86, 98});
+                 local.gold >= 30 ? sf::Color{126, 255, 198} : sf::Color{96, 86, 98});
 
         // Wide bar for [7] Frag Bomb
         const float bx = startX;
@@ -4672,14 +5314,14 @@ private:
         const float bw = cw * 3.f + gx * 2.f;
         const float bh = 68.f;
         shopCardRects_.push_back({{bx, by}, {bw, bh}});
-        const bool canBomb = (player_.gold >= 35 && player_.bombs < player_.maxBombs);
+        const bool canBomb = (local.gold >= 35 && local.bombs < local.maxBombs);
         sf::RectangleShape bCard({bw, bh});
         bCard.setPosition({bx, by});
         bCard.setFillColor({24, 18, 22, 244});
         bCard.setOutlineThickness(3.f);
         bCard.setOutlineColor(canBomb ? sf::Color{255, 148, 72} : sf::Color{96, 86, 98});
         window_.draw(bCard);
-        drawUiText("[7] FRAG BOMB  (" + std::to_string(player_.bombs) + "/" + std::to_string(player_.maxBombs) +
+        drawUiText("[7] FRAG BOMB  (" + std::to_string(local.bombs) + "/" + std::to_string(local.maxBombs) +
                    ")   —   Throw [G], kills enemies/lamps, shoot to detonate early!   —   35 GOLD",
                    {WIN_W * 0.5f, by + bh * 0.5f},
                    canBomb ? sf::Color{255, 214, 112} : sf::Color{168, 160, 168}, 16, true);
@@ -4693,6 +5335,13 @@ private:
         txSnapSeq_ = 0;
         lastRxSnapSeq_ = 0;
         lastRxRunId_ = 0;
+        savedPartnerToken_ = 0;
+        hasSavedPartner_ = false;
+        forceFullSync_ = false;
+        snapNextPartnerPos_ = false;
+        snapNextPlayerPos_ = false;
+        hostLeftGame_ = false;
+        reconnectToastTimer_ = 0.f;
         menuSubPage_ = 0;
         menuIndex_ = 0;
         mode_ = GameMode::Title;
@@ -4815,15 +5464,47 @@ private:
         sf::RectangleShape dim({static_cast<float>(WIN_W), static_cast<float>(WIN_H)});
         dim.setFillColor({22, 6, 10, 195});
         window_.draw(dim);
-        drawUiText("CLAIMED BY THE MANOR", {WIN_W * 0.5f, WIN_H * 0.34f}, {255, 86, 86}, 44, true);
+        drawUiText("CLAIMED BY THE MANOR", {WIN_W * 0.5f, WIN_H * 0.28f}, {255, 86, 86}, 44, true);
         drawUiText("FLOOR " + std::to_string(floor_) +
                    "   MAP #" + std::to_string(net_.floorSeed) +
                    "   KILLS " + std::to_string(player_.kills) +
                    "   BACKSTAB " + std::to_string(player_.stealthKills) +
                    "   HIDDEN " + std::to_string(player_.bodiesHidden) +
                    "   TIME " + formatTime(runTimer_),
-                   {WIN_W * 0.5f, WIN_H * 0.48f}, {244, 228, 192}, 18, true);
-        drawUiText("PRESS R / ENTER / SPACE TO PLAY AGAIN", {WIN_W * 0.5f, WIN_H * 0.62f}, {118, 242, 255}, 20, true);
+                   {WIN_W * 0.5f, WIN_H * 0.40f}, {244, 228, 192}, 18, true);
+
+        const bool isCoop = (net_.role != NetRole::Solo && net_.peerConnected);
+        if (isCoop) {
+            drawUiText("BOTH PLAYERS MUST PRESS OK TO RESTART",
+                       {WIN_W * 0.5f, WIN_H * 0.47f}, {255, 224, 112}, 16, true);
+            const char* pLabels[] = {
+                p1ReadyRestart_ ? "P1: OK!" : "P1: WAITING...",
+                p2ReadyRestart_ ? "P2: OK!" : "P2: WAITING..."
+            };
+            const bool ready[] = {p1ReadyRestart_, p2ReadyRestart_};
+            for (int i = 0; i < 2; ++i) {
+                sf::RectangleShape pill({210.f, 40.f});
+                pill.setPosition({WIN_W * 0.5f - 224.f + i * 238.f, WIN_H * 0.51f});
+                pill.setFillColor(ready[i] ? sf::Color{24, 72, 62, 240} : sf::Color{38, 28, 36, 240});
+                pill.setOutlineThickness(2.f);
+                pill.setOutlineColor(ready[i] ? sf::Color{96, 255, 196} : sf::Color{255, 168, 92});
+                window_.draw(pill);
+                drawUiText(pLabels[i], {WIN_W * 0.5f - 119.f + i * 238.f, WIN_H * 0.51f + 20.f},
+                           ready[i] ? sf::Color{118, 255, 224} : sf::Color{255, 214, 148}, 16, true);
+            }
+        }
+
+        const bool myReady = (net_.role == NetRole::Client) ? p2ReadyRestart_ : p1ReadyRestart_;
+        sf::RectangleShape okBtn(gameOverOkRect_.size);
+        okBtn.setPosition(gameOverOkRect_.position);
+        okBtn.setFillColor(myReady ? sf::Color{28, 68, 58, 245} : sf::Color{44, 38, 62, 245});
+        okBtn.setOutlineThickness(3.f);
+        okBtn.setOutlineColor(myReady ? sf::Color{96, 255, 196} : sf::Color{118, 242, 255});
+        window_.draw(okBtn);
+        drawUiText(isCoop ? (myReady ? "WAITING FOR PARTNER..." : "OK — READY TO START") : "OK — PLAY AGAIN",
+                   {WIN_W * 0.5f, gameOverOkRect_.position.y + gameOverOkRect_.size.y * 0.5f},
+                   {255, 250, 240}, 18, true);
+        drawUiText("R / ENTER / SPACE / CLICK OK", {WIN_W * 0.5f, WIN_H * 0.71f}, {168, 178, 198}, 14, true);
     }
 };
 

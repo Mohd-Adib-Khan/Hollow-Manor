@@ -5,9 +5,9 @@ You **never** duplicate C++ code: any gameplay, weapon, AI, audio, or art change
 
 ## 1. Test Touch Controls Right Now on Linux
 ```bash
-cmake -S . -B /tmp/pz_touch -DHM_TOUCH_PREVIEW=ON
-cmake --build /tmp/pz_touch -j
-/tmp/pz_touch/DungeonGame
+cmake -S . -B build/touch -DHM_TOUCH_PREVIEW=ON
+cmake --build build/touch -j
+./build/touch/DungeonGame
 ```
 
 ## 2. Build the Android `.apk` (requires Android SDK + NDK + SFML 3 Android)

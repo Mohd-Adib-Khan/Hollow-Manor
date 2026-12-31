@@ -24,6 +24,7 @@ struct InputState {
     bool potion = false;
     bool swapGun = false;
     bool shop = false;
+    bool reload = false;
 };
 
 enum class TouchBtn : std::uint8_t {
@@ -35,6 +36,7 @@ enum class TouchBtn : std::uint8_t {
     Potion,
     SwapGun,
     Shop,
+    Reload,
     Count
 };
 
@@ -74,7 +76,8 @@ public:
             {TouchBtn::Sneak,    "SNEAK", {238.f,  638.f}, 34.f, {82, 246, 178}},
             {TouchBtn::Potion,   "HEAL",  {1008.f, 646.f}, 32.f, {255, 108, 138}},
             {TouchBtn::SwapGun,  "GUN",   {1206.f, 398.f}, 31.f, {196, 178, 255}},
-            {TouchBtn::Shop,     "SHOP",  {1206.f, 316.f}, 30.f, {255, 224, 96}}
+            {TouchBtn::Shop,     "SHOP",  {1206.f, 316.f}, 30.f, {255, 224, 96}},
+            {TouchBtn::Reload,   "RLD",   {1118.f, 326.f}, 31.f, {255, 196, 86}}
         }};
     }
 
@@ -143,17 +146,17 @@ public:
                 return true;
             }
         }
-        if (distSq(uiPos, moveRestPos_) <= 72.f * 72.f) { editItem_ = 8; return true; }
-        if (distSq(uiPos, aimRestPos_) <= (aimRadius_ + 8.f) * (aimRadius_ + 8.f)) { editItem_ = 9; return true; }
+        if (distSq(uiPos, moveRestPos_) <= 72.f * 72.f) { editItem_ = 100; return true; }
+        if (distSq(uiPos, aimRestPos_) <= (aimRadius_ + 8.f) * (aimRadius_ + 8.f)) { editItem_ = 101; return true; }
         return false;
     }
 
     void moveEditDrag(const sf::Vector2f& uiPos) {
         if (editItem_ < 0) return;
         const sf::Vector2f clamped{std::clamp(uiPos.x, 42.f, WIN_W - 42.f), std::clamp(uiPos.y, 92.f, WIN_H - 42.f)};
-        if (editItem_ < 8) buttons_[static_cast<std::size_t>(editItem_)].center = clamped;
-        else if (editItem_ == 8) moveRestPos_ = clamped;
-        else if (editItem_ == 9) aimRestPos_ = clamped;
+        if (editItem_ < static_cast<int>(buttons_.size())) buttons_[static_cast<std::size_t>(editItem_)].center = clamped;
+        else if (editItem_ == 100) moveRestPos_ = clamped;
+        else if (editItem_ == 101) aimRestPos_ = clamped;
     }
 
     void endEditDrag() { editItem_ = -1; }
@@ -171,6 +174,7 @@ public:
                     case TouchBtn::Potion:   out.potion = true; break;
                     case TouchBtn::SwapGun:  out.swapGun = true; break;
                     case TouchBtn::Shop:     out.shop = true; break;
+                    case TouchBtn::Reload:   out.reload = true; break;
                     default: break;
                 }
                 return true;

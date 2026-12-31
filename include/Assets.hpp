@@ -44,6 +44,7 @@ struct Assets {
     sf::Texture keyTex;
     sf::Texture swordTex;
     sf::Texture gunTex;
+    std::array<sf::Texture, 4> gunTexSet;
     sf::Texture knifeTex;
     sf::Texture skullTex;
     sf::Texture bonesTex;
@@ -729,21 +730,81 @@ private:
             rect(img, 5, 8, 8, 1, {182, 176, 158});
             upload(bonesTex, img);
         }
-        // Silenced Pistol (gunTex)
+        // 4 Distinct Gun Designs (gunTexSet[0..3] + gunTex alias for [0])
+        // [0] Silenced .38 — compact tactical frame + long matte suppressor + cyan night sight
         {
-            sf::Image img({22, 12}, sf::Color::Transparent);
-            // Grip
+            sf::Image img({24, 12}, sf::Color::Transparent);
             rect(img, 2, 6, 4, 5, {78, 52, 36});
-            rect(img, 3, 6, 2, 4, {104, 72, 48});
-            // Receiver & slide
-            rect(img, 2, 3, 10, 4, {72, 78, 92});
+            rect(img, 3, 6, 2, 4, {108, 76, 52});
+            rect(img, 2, 3, 10, 4, {68, 74, 88});
             rect(img, 3, 2, 9, 2, {128, 138, 158});
-            // Long suppressor barrel
-            rect(img, 12, 3, 8, 3, {44, 48, 58});
-            rect(img, 12, 3, 8, 1, {98, 108, 124});
-            px(img, 19, 4, {82, 248, 192});
+            rect(img, 12, 3, 10, 3, {42, 46, 56});
+            rect(img, 12, 3, 10, 1, {98, 108, 124});
+            px(img, 21, 4, {82, 248, 192});
             outline(img);
             upload(gunTex, img);
+            upload(gunTexSet[0], img);
+        }
+        // [1] Dart Rifle — wooden stock, sleek teal pneumatic barrel, optical top scope with glint
+        {
+            sf::Image img({28, 12}, sf::Color::Transparent);
+            // Stock
+            rect(img, 1, 5, 6, 4, {92, 62, 40});
+            rect(img, 2, 5, 4, 1, {128, 92, 60});
+            // Receiver & long precision barrel
+            rect(img, 7, 4, 9, 4, {56, 76, 86});
+            rect(img, 16, 5, 11, 2, {108, 196, 192});
+            rect(img, 16, 4, 11, 1, {188, 246, 242});
+            // Scope + blue lens glint
+            rect(img, 9, 1, 8, 2, {34, 40, 48});
+            px(img, 16, 1, {92, 248, 224});
+            // Muzzle stabilizer
+            rect(img, 26, 4, 1, 4, {68, 86, 92});
+            outline(img);
+            upload(gunTexSet[1], img);
+        }
+        // [2] Coach Shotgun — heavy twin-tube dark barrel, ribbed mahogany pump, brass shell port
+        {
+            sf::Image img({26, 12}, sf::Color::Transparent);
+            // Thick flared stock
+            rect(img, 1, 5, 6, 5, {104, 58, 34});
+            rect(img, 2, 5, 4, 2, {138, 82, 48});
+            // Steel receiver + brass breech
+            rect(img, 7, 3, 6, 5, {78, 76, 82});
+            rect(img, 9, 4, 3, 2, {224, 178, 76});
+            // Heavy barrel + ribbed wood pump
+            rect(img, 13, 3, 12, 2, {56, 58, 66});
+            rect(img, 13, 3, 12, 1, {134, 138, 148});
+            rect(img, 13, 6, 8, 2, {118, 68, 36});
+            px(img, 15, 6, {74, 42, 22}); px(img, 17, 6, {74, 42, 22}); px(img, 19, 6, {74, 42, 22});
+            // Wide orange muzzle glint
+            px(img, 24, 4, {255, 164, 82});
+            outline(img);
+            upload(gunTexSet[2], img);
+        }
+        // [3] Phantom SMG — boxy matte receiver, extended curved mag, collapsible stock, reflex sight
+        {
+            sf::Image img({24, 14}, sf::Color::Transparent);
+            // Collapsible wire stock
+            rect(img, 1, 4, 4, 1, {86, 92, 108});
+            rect(img, 1, 7, 4, 1, {86, 92, 108});
+            rect(img, 1, 4, 1, 5, {118, 124, 142});
+            // Boxy receiver
+            rect(img, 5, 4, 11, 4, {46, 56, 78});
+            rect(img, 6, 3, 9, 2, {108, 134, 178});
+            // Reflex dot sight
+            rect(img, 8, 1, 3, 2, {32, 36, 48});
+            px(img, 10, 1, {168, 224, 255});
+            // Extended mag + grip
+            rect(img, 6, 8, 3, 4, {64, 68, 82});
+            rect(img, 11, 8, 3, 5, {38, 42, 54});
+            rect(img, 12, 9, 1, 3, {168, 214, 255});
+            // Shrouded barrel
+            rect(img, 16, 4, 7, 3, {36, 40, 52});
+            px(img, 18, 5, {92, 112, 142}); px(img, 20, 5, {92, 112, 142});
+            px(img, 22, 5, {168, 224, 255});
+            outline(img);
+            upload(gunTexSet[3], img);
         }
         // Combat Knife (knifeTex)
         {

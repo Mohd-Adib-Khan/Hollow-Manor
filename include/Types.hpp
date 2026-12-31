@@ -61,6 +61,8 @@ struct GunDef {
     int pellets = 1;
     float spread = 0.f;
     sf::Color tracerColor{255, 224, 128};
+    float reloadTime = 1.05f;
+    int maxReserve = 18;
 };
 
 enum class EnemyKind : std::uint8_t {

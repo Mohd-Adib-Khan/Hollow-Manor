@@ -231,6 +231,27 @@ public:
         return -1;
     }
 
+    // Finds a guaranteed walkable, same-side spot right beside `origin` so P1/P2 never spawn inside or across a wall.
+    sf::Vector2f findSafeSpawnNear(const sf::Vector2f& origin, const sf::Vector2f& halfSize,
+                                   const sf::Vector2f& preferred = {26.f, 0.f}) const {
+        const sf::Vector2f offsets[] = {
+            preferred, {-26.f, 0.f}, {0.f, 26.f}, {0.f, -26.f},
+            {24.f, 24.f}, {-24.f, 24.f}, {24.f, -24.f}, {-24.f, -24.f},
+            {34.f, 0.f}, {-34.f, 0.f}, {0.f, 34.f}, {0.f, -34.f}
+        };
+        for (const auto& off : offsets) {
+            const sf::Vector2f cand = origin + off;
+            const sf::FloatRect box{{cand.x - halfSize.x, cand.y - halfSize.y}, {halfSize.x * 2.f, halfSize.y * 2.f}};
+            const sf::Vector2f mid = (origin + cand) * 0.5f;
+            const int mtx = static_cast<int>(mid.x) / TILE_SIZE;
+            const int mty = static_cast<int>(mid.y) / TILE_SIZE;
+            if (!rectCollidesSolid(box) && !isSolidTile(getTile(mtx, mty))) {
+                return cand;
+            }
+        }
+        return origin;
+    }
+
     // Returns indices of partial responders from EACH room/block (ceil(n/3), min 1)
     // PLUS a subset (ceil(n/4), min 1) of hallway/other-region guards (roomId == -1)
     static std::vector<std::size_t> selectOneThirdPerBlock(const std::vector<int>& roomIds,
