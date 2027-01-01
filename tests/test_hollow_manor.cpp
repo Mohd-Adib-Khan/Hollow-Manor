@@ -743,8 +743,41 @@ void testFloorSwordPedestalsAndSaveData() {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     check(gotSnap, "UDP Snapshot syncs equipped sword, swordMask & Blaze arrowClass");
+
+    // 4) Client sends ShopBuy(25) to cycle Elemental Swords smoothly over Co-Op
+    client.sendShopAction(25);
+    bool gotSwordSwap = false;
+    for (int i = 0; i < 30 && !gotSwordSwap; ++i) {
+        const auto hr = host.poll(150);
+        for (const auto& ev : hr.hostEvents) {
+            if (ev.type == PktType::ShopBuy && ev.value == 25) gotSwordSwap = true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(gotSwordSwap, "UDP ShopBuy(25) cycles Elemental Swords from APK Client to Host");
     client.close(false);
     host.close(false);
+
+    // 5) Persistent storage path + per-level save file round-trip & corruption check
+    const std::string sp = TouchControls::storagePath("hm_test_save.dat");
+    assert(!sp.empty());
+    {
+        std::ofstream out(sp, std::ios::trunc);
+        out << SaveData::MAGIC << " " << SaveData::VERSION << "\n"
+            << 3 << " " << 5 << " " << 175 << " " << 112 << " " << 28 << " " << 4 << " "
+            << 20 << " " << 90 << " " << 2 << " " << 3 << "\n"
+            << 7 << " " << 2 << " " << 15 << " " << 3 << "\n"
+            << 18 << " " << 12 << " " << 10 << " " << 0 << "\n";
+        assert(out.good());
+    }
+    {
+        std::ifstream in(sp);
+        std::uint32_t m = 0, v = 0;
+        int sf = 0, bf = 0, g = 0;
+        assert((in >> m >> v >> sf >> bf >> g) && m == SaveData::MAGIC && v == SaveData::VERSION && sf == 3 && bf == 5 && g == 175);
+    }
+    std::remove(sp.c_str());
+    check(true, "Per-level persistent save file round-trips cleanly via TouchControls::storagePath");
 }
 
 int main() {

@@ -468,9 +468,16 @@ private:
     SaveData saveData_{};
     bool hasCheckpoint_ = false;
 
-    static const char* saveFilePath() { return "hollow_manor_save.dat"; }
+    static std::string saveFilePath() {
+        return TouchControls::storagePath("hollow_manor_save.dat");
+    }
 
-    static bool writeSaveFile(const SaveData& sd, const char* path = saveFilePath()) {
+    static bool writeSaveFile(const SaveData& sd, const std::string& path = saveFilePath()) {
+        const auto parent = std::filesystem::path(path).parent_path();
+        if (!parent.empty()) {
+            std::error_code ec;
+            std::filesystem::create_directories(parent, ec);
+        }
         std::ofstream f(path, std::ios::trunc);
         if (!f) return false;
         f << SaveData::MAGIC << " " << SaveData::VERSION << "\n"
@@ -481,10 +488,11 @@ private:
           << static_cast<unsigned>(sd.swordMask) << " " << sd.currentSword << "\n"
           << sd.arrowReserve[0] << " " << sd.arrowReserve[1] << " "
           << sd.arrowReserve[2] << " " << sd.arrowReserve[3] << "\n";
+        f.flush();
         return f.good();
     }
 
-    static bool readSaveFile(SaveData& out, const char* path = saveFilePath()) {
+    static bool readSaveFile(SaveData& out, const std::string& path = saveFilePath()) {
         std::ifstream f(path);
         if (!f) return false;
         std::uint32_t magic = 0, ver = 0;
@@ -659,9 +667,13 @@ private:
     void loadFloor(int floorNum, bool playSfx, std::uint32_t forcedSeed = 0) {
         floor_ = floorNum;
         bestFloor_ = std::max(bestFloor_, floor_);
-        if (net_.role != NetRole::Client && floorNum > 1 && ((floorNum - 1) % 3 == 0)) {
+        // Save progress after clearing EVERY level (persists on Android APK & Desktop!)
+        if (net_.role != NetRole::Client && floorNum > 1 && mode_ != GameMode::Title) {
             saveCheckpoint(floorNum);
-            reconnectToast_ = "BOSS STAGE CLEARED! SAVED FLOOR " + std::to_string(floorNum);
+            const bool clearedBoss = ((floorNum - 1) % 3 == 0);
+            reconnectToast_ = clearedBoss
+                ? ("BOSS STAGE CLEARED! SAVED FLOOR " + std::to_string(floorNum))
+                : ("LEVEL CLEARED! SAVED FLOOR " + std::to_string(floorNum));
             reconnectToastTimer_ = 3.2f;
         }
         if (forcedSeed != 0) {
@@ -1371,15 +1383,51 @@ private:
         equipGunFor(player_, idx, false);
     }
 
+    void cycleSwordFor(Player& target, bool isPartner) {
+        for (int off = 1; off <= 5; ++off) {
+            const int idx = (target.currentSword + off) % 5;
+            if (target.swordUnlocked[static_cast<std::size_t>(idx)]) {
+                target.currentSword = idx;
+                target.holdingSword = true; // Draw the newly selected elemental sword visibly!
+                const auto sw = getSwords()[static_cast<std::size_t>(idx)];
+                audio_.play(Sfx::Swap, 52.f, 1.18f);
+                addFloat((isPartner ? "P2 " : "") + sw.name,
+                         target.pos + sf::Vector2f{0.f, -28.f}, sw.arcColor, 14);
+                return;
+            }
+        }
+    }
+
+    void cycleSword() {
+        if (net_.role == NetRole::Client) {
+            Player& me = localOp();
+            for (int off = 1; off <= 5; ++off) {
+                const int idx = (me.currentSword + off) % 5;
+                if (me.swordUnlocked[static_cast<std::size_t>(idx)]) {
+                    me.currentSword = idx;
+                    me.holdingSword = true;
+                    const auto sw = getSwords()[static_cast<std::size_t>(idx)];
+                    addFloat(sw.name, me.pos + sf::Vector2f{0.f, -28.f}, sw.arcColor, 14);
+                    break;
+                }
+            }
+            net_.sendShopAction(25);
+            audio_.play(Sfx::Swap, 52.f, 1.18f, false);
+            return;
+        }
+        cycleSwordFor(player_, false);
+    }
+
     void tryReload() {
-        // Arrows require NO reloading — [R] / QUIV swaps bow & arrow class smoothly!
-        cycleGun();
+        // Arrows require NO reloading — [R] / SWD+ cycles unlocked Elemental/Magic Swords!
+        cycleSword();
     }
 
     void cycleGunFor(Player& target, bool isPartner) {
         for (int off = 1; off <= 4; ++off) {
             const int idx = (target.currentGun + off) % 4;
             if (target.gunUnlocked[static_cast<std::size_t>(idx)]) {
+                target.holdingSword = false; // Show newly equipped bow in hero's hands!
                 equipGunFor(target, idx, isPartner);
                 return;
             }
@@ -1406,14 +1454,7 @@ private:
             return;
         }
         if (idx == 25) {
-            for (int off = 1; off <= 5; ++off) {
-                const int nxt = (buyer.currentSword + off) % 5;
-                if (buyer.swordUnlocked[static_cast<std::size_t>(nxt)]) {
-                    buyer.currentSword = nxt;
-                    audio_.play(Sfx::Swap, 48.f, 1.15f);
-                    break;
-                }
-            }
+            cycleSwordFor(buyer, isPartner);
             return;
         }
         if (idx >= 20 && idx < 25) {
@@ -1609,6 +1650,7 @@ private:
             return;
         }
         if (player_.downed || player_.gunCooldown > 0.f || player_.hurtTimer > 0.f || player_.dashTimer > 0.f) return;
+        player_.holdingSword = false; // Draw bow immediately when shooting!
         const auto gi = static_cast<std::size_t>(player_.currentGun);
         const GunDef gun = getGuns()[gi];
         // Continuous quiver draw — zero reload pause!
@@ -1662,6 +1704,8 @@ private:
         const auto swi = static_cast<std::size_t>(std::clamp(player_.currentSword, 0, 4));
         const SwordDef sw = getSwords()[swi];
         const float reach = player_.knifeReach + sw.reachBonus;
+        player_.holdingSword = true; // Draw sword visibly in hero's hands!
+        player_.comboStep = (player_.comboStep + 1) % 2;
         player_.attackAngle = std::atan2(player_.aimDir.y, player_.aimDir.x);
         player_.attackTimer = 0.20f;
         player_.knifeCooldown = 0.30f;
@@ -3310,7 +3354,7 @@ private:
             sp.setOrigin({sz.x * 0.5f, sz.y * 0.5f});
             sp.setPosition(c.pos);
             sp.setRotation(sf::degrees(c.facingLeft ? -82.f : 82.f));
-            sp.setScale({0.95f, 0.72f});
+            sp.setScale({0.48f, 0.36f});
             sp.setColor(c.discovered ? sf::Color{178, 118, 118, 225} : sf::Color{126, 120, 128, 215});
             window_.draw(sp);
 
@@ -3498,7 +3542,9 @@ private:
                 sh.setFillColor({0, 0, 0, 110});
                 window_.draw(sh);
                 sf::Sprite sp(assets_.knightStatueTex);
-                sp.setOrigin({12.f, 22.f});
+                const auto ksz = assets_.knightStatueTex.getSize();
+                sp.setOrigin({ksz.x * 0.5f, ksz.y * 0.65f});
+                sp.setScale({0.5f, 0.5f});
                 sp.setPosition(f.pos);
                 window_.draw(sp);
                 // Animated flickering visor eyes (amber when close, crimson if about to awaken!)
@@ -3594,7 +3640,7 @@ private:
             sp.setOrigin({sz.x * 0.5f, sz.y * 0.5f});
             sp.setPosition(swp.pos + sf::Vector2f{0.f, -6.f + bob});
             sp.setRotation(sf::degrees(-38.f + std::sin(globalTime_ * 2.2f) * 6.f));
-            sp.setScale({1.22f, 1.22f});
+            sp.setScale({0.62f, 0.62f});
             window_.draw(sp);
 
             if (distSq(localForLore.pos, swp.pos) < 62.f * 62.f) {
@@ -3766,9 +3812,10 @@ private:
     void drawAfterImages() {
         for (const auto& ai : afterImages_) {
             sf::Sprite sp(assets_.playerTex);
-            sp.setOrigin({12.f, 12.f});
+            const auto sz = assets_.playerTex.getSize();
+            sp.setOrigin({sz.x * 0.5f, sz.y * 0.58f});
             sp.setPosition(ai.pos);
-            sp.setScale({ai.facingLeft ? -1.1f : 1.1f, 1.1f});
+            sp.setScale({ai.facingLeft ? -0.54f : 0.54f, 0.54f});
             const float a = (ai.life / ai.maxLife) * 145.f;
             sp.setColor({110, 230, 255, static_cast<std::uint8_t>(a)});
             window_.draw(sp);
@@ -3820,159 +3867,230 @@ private:
         const float aimDeg = std::atan2(aim.y, aim.x) * (180.f / PI);
         const float flipSign = p.facingLeft ? -1.f : 1.f;
         const std::uint8_t ga = ghost ? std::uint8_t{115} : std::uint8_t{255};
+        const float breathe = std::sin(p.animTime * 3.1f) * 0.9f;
 
-        // Helper: draw armored forearm sleeve + leather gauntleted hand connecting shoulder to grip
-        auto drawArmHand = [&](const sf::Vector2f& shoulder, const sf::Vector2f& hand) {
-            const sf::Vector2f delta = hand - shoulder;
-            const float len = std::max(1.f, length(delta));
-            const float deg = std::atan2(delta.y, delta.x) * (180.f / PI);
-            sf::RectangleShape sleeve({len, 4.2f});
-            sleeve.setOrigin({0.f, 2.1f});
-            sleeve.setPosition(shoulder);
-            sleeve.setRotation(sf::degrees(deg));
-            sleeve.setFillColor({46, 54, 74, ga});
-            sleeve.setOutlineThickness(0.7f);
-            sleeve.setOutlineColor({16, 16, 24, ga});
-            window_.draw(sleeve);
-
-            sf::CircleShape fist(3.1f);
-            fist.setOrigin({3.1f, 3.1f});
+        // Articulated 2-joint arm (upper sleeve -> elbow -> steel bracer forearm -> leather gauntleted fist)
+        auto drawArmHand = [&](const sf::Vector2f& shoulder, const sf::Vector2f& hand, bool isFront) {
+            const sf::Vector2f mid = (shoulder + hand) * 0.5f + perp * (flipSign * (isFront ? 2.2f : -2.6f));
+            auto seg = [&](const sf::Vector2f& a, const sf::Vector2f& b, float thick, sf::Color col) {
+                const sf::Vector2f d = b - a;
+                const float len = std::max(1.f, length(d));
+                const float deg = std::atan2(d.y, d.x) * (180.f / PI);
+                sf::RectangleShape s({len, thick});
+                s.setOrigin({0.f, thick * 0.5f});
+                s.setPosition(a);
+                s.setRotation(sf::degrees(deg));
+                s.setFillColor(col);
+                s.setOutlineThickness(0.65f);
+                s.setOutlineColor({14, 14, 22, ga});
+                window_.draw(s);
+            };
+            // Upper dark hunter sleeve
+            seg(shoulder, mid, 4.0f, {38, 46, 66, ga});
+            // Lower steel-bracer forearm
+            seg(mid, hand, 3.6f, {92, 106, 134, ga});
+            // Elbow joint shadow cap
+            sf::CircleShape elbow(2.0f);
+            elbow.setOrigin({2.0f, 2.0f});
+            elbow.setPosition(mid);
+            elbow.setFillColor({54, 62, 84, ga});
+            window_.draw(elbow);
+            // Shaded leather gauntleted hand gripping weapon
+            sf::CircleShape fist(3.2f);
+            fist.setOrigin({3.2f, 3.2f});
             fist.setPosition(hand);
-            fist.setFillColor({118, 78, 48, ga});
-            fist.setOutlineThickness(0.9f);
-            fist.setOutlineColor({20, 16, 20, ga});
+            fist.setFillColor({124, 82, 48, ga});
+            fist.setOutlineThickness(0.85f);
+            fist.setOutlineColor({18, 14, 20, ga});
             window_.draw(fist);
+            sf::CircleShape knuckle(1.2f);
+            knuckle.setOrigin({1.2f, 1.2f});
+            knuckle.setPosition(hand + sf::Vector2f{-0.6f, -0.7f});
+            knuckle.setFillColor({178, 128, 78, ga});
+            window_.draw(knuckle);
         };
 
         if (showSword) {
-            // Sword mode: hand firmly grips hilt, blade sweeps crisply on swing!
-            float swingOffsetDeg = 0.f;
-            float reachDist = 11.f;
+            // 3-phase realistic sword cleave (wind-up -> rapid slash -> recovery, alternating forehand/backhand!)
+            float swingOffsetDeg = (12.f + std::sin(p.animTime * 2.8f) * 3.5f) * flipSign;
+            float reachDist = 11.5f;
             if (swinging) {
                 const float u = 1.f - std::clamp(p.attackTimer / 0.20f, 0.f, 1.f);
-                swingOffsetDeg = (-55.f + 125.f * u) * flipSign;
-                reachDist = 15.f + std::sin(u * PI) * 5.f;
+                const float dirAlt = (p.comboStep % 2 == 0) ? 1.f : -1.f;
+                if (u < 0.22f) {
+                    const float t = u / 0.22f;
+                    swingOffsetDeg = (-68.f * t) * flipSign * dirAlt;
+                    reachDist = 11.f - 2.f * t;
+                } else if (u < 0.68f) {
+                    const float t = (u - 0.22f) / 0.46f;
+                    swingOffsetDeg = (-68.f + 148.f * t) * flipSign * dirAlt;
+                    reachDist = 13.f + std::sin(t * PI) * 6.f;
+                } else {
+                    const float t = (u - 0.68f) / 0.32f;
+                    swingOffsetDeg = (80.f * (1.f - t * 0.5f)) * flipSign * dirAlt;
+                    reachDist = 14.f - 2.5f * t;
+                }
             }
-            const sf::Vector2f swordHand = p.pos + aim * reachDist + perp * (flipSign * -4.f);
-            const sf::Vector2f frontShoulder = p.pos + sf::Vector2f{flipSign * 4.f, -9.f};
-            const sf::Vector2f backShoulder = p.pos + sf::Vector2f{flipSign * -5.f, -8.f};
-            drawArmHand(backShoulder, p.pos + aim * 4.f + perp * (flipSign * 7.f));
+            const sf::Vector2f swordHand = p.pos + aim * reachDist + perp * (flipSign * -4.f) + sf::Vector2f{0.f, breathe};
+            const sf::Vector2f frontShoulder = p.pos + sf::Vector2f{flipSign * 5.f, -9.f + breathe};
+            const sf::Vector2f backShoulder = p.pos + sf::Vector2f{flipSign * -5.f, -8.f + breathe};
+            drawArmHand(backShoulder, p.pos + aim * 4.f + perp * (flipSign * 8.f) + sf::Vector2f{0.f, breathe}, false);
 
             sf::Sprite sword(stex);
-            sword.setOrigin({6.f, static_cast<float>(stex.getSize().y) * 0.5f});
+            const auto ssz = stex.getSize();
+            sword.setOrigin({ssz.x * 0.20f, ssz.y * 0.5f});
             sword.setPosition(swordHand);
             sword.setRotation(sf::degrees(aimDeg + swingOffsetDeg));
-            sword.setScale({1.16f, p.facingLeft ? -1.16f : 1.16f});
+            sword.setScale({0.58f, p.facingLeft ? -0.58f : 0.58f});
             sword.setColor({255, 255, 255, ga});
             window_.draw(sword);
 
-            // Front gauntleted hand OVER sword hilt for crisp grip!
-            drawArmHand(frontShoulder, swordHand);
+            // Front gauntleted hand OVER sword hilt
+            drawArmHand(frontShoulder, swordHand, true);
 
-            // Subtle elemental aura along blade!
+            // Soft elemental glow along blade tip
             if (sw.effect != SwordEffect::None && !ghost) {
-                const float rad = swinging ? 12.f : 7.f;
+                const float rad = swinging ? 14.f : 7.5f;
                 sf::CircleShape sa(rad);
                 sa.setOrigin({rad, rad});
-                sa.setPosition(swordHand + aim * 14.f);
-                sa.setFillColor({sw.arcColor.r, sw.arcColor.g, sw.arcColor.b, swinging ? std::uint8_t{95} : std::uint8_t{42}});
+                sa.setPosition(swordHand + aim * 16.f);
+                sa.setFillColor({sw.arcColor.r, sw.arcColor.g, sw.arcColor.b, swinging ? std::uint8_t{105} : std::uint8_t{42}});
                 window_.draw(sa, sf::RenderStates(sf::BlendAdd));
             }
             return;
         }
 
-        // Bow mode: lead hand holds bow riser, draw hand pulls back bowstring & nocked arrow!
-        const float drawPull = std::clamp(p.recoilKick * 0.55f, 0.f, 4.f);
-        const sf::Vector2f bowPos = p.pos + aim * (13.f - drawPull * 0.5f);
-        const sf::Vector2f frontShoulder = p.pos + sf::Vector2f{flipSign * 5.f, -9.f};
-        const sf::Vector2f backShoulder = p.pos + sf::Vector2f{flipSign * -4.f, -9.f};
-        const sf::Vector2f stringHand = p.pos + aim * (1.5f - drawPull * 0.8f) + perp * (flipSign * -3.5f);
+        // Bow mode: LIVE tensioned bowstring connecting limb tips to draw hand with twang recoil!
+        const float drawPull = std::clamp(p.recoilKick * 0.65f, 0.f, 4.5f);
+        const float twang = (p.recoilKick > 0.05f) ? std::sin(globalTime_ * 72.f) * p.recoilKick * 0.48f : 0.f;
+        const sf::Vector2f bowPos = p.pos + aim * (13.5f - drawPull * 0.4f) + sf::Vector2f{0.f, breathe};
+        const sf::Vector2f frontShoulder = p.pos + sf::Vector2f{flipSign * 5.f, -9.f + breathe};
+        const sf::Vector2f backShoulder = p.pos + sf::Vector2f{flipSign * -4.f, -9.f + breathe};
+        const sf::Vector2f stringHand = p.pos + aim * (0.5f - drawPull * 1.15f) + perp * (flipSign * -2.2f + twang) + sf::Vector2f{0.f, breathe};
 
         // Rear draw arm pulling bowstring
-        drawArmHand(backShoulder, stringHand);
+        drawArmHand(backShoulder, stringHand, false);
 
-        // Bow sprite anchored at riser grip
+        // Live Bowstring drawn between curved limb tips and rear draw hand!
+        const auto bsz = btex.getSize();
+        const float halfLimb = static_cast<float>(bsz.y) * 0.22f; // world half-height at 0.52 scale
+        const sf::Vector2f topTip = bowPos - aim * 5.5f - perp * halfLimb;
+        const sf::Vector2f botTip = bowPos - aim * 5.5f + perp * halfLimb;
+        sf::VertexArray bstring(sf::PrimitiveType::LineStrip, 3);
+        bstring[0] = {topTip, {236, 234, 224, ga}};
+        bstring[1] = {stringHand, {255, 248, 228, ga}};
+        bstring[2] = {botTip, {236, 234, 224, ga}};
+        window_.draw(bstring);
+
+        // Bow sprite anchored at riser grip (2x HD smooth texture scaled cleanly to 0.52x!)
         sf::Sprite bow(btex);
-        bow.setOrigin({static_cast<float>(btex.getSize().x) * 0.62f, static_cast<float>(btex.getSize().y) * 0.5f});
+        bow.setOrigin({static_cast<float>(bsz.x) * 0.62f, static_cast<float>(bsz.y) * 0.5f});
         bow.setPosition(bowPos);
         bow.setRotation(sf::degrees(aimDeg));
-        bow.setScale({1.02f, p.facingLeft ? -1.02f : 1.02f});
+        bow.setScale({0.52f, p.facingLeft ? -0.52f : 0.52f});
         bow.setColor({255, 255, 255, ga});
         window_.draw(bow);
 
-        // Nocked feathered arrow connecting stringHand -> bow riser when player has arrows!
+        // Nocked feathered arrow spanning stringHand -> past bow riser!
         if ((p.ammo + p.reserveAmmo) > 0 && !ghost) {
             const sf::Color arrowCol = getGuns()[bwi].tracerColor;
-            sf::RectangleShape shaft({20.f, 1.8f});
-            shaft.setOrigin({12.f, 0.9f});
-            shaft.setPosition(bowPos - aim * 1.f);
-            shaft.setRotation(sf::degrees(aimDeg));
+            const sf::Vector2f aTail = stringHand;
+            const sf::Vector2f aTip = bowPos + aim * 12.f;
+            const sf::Vector2f ad = aTip - aTail;
+            const float aLen = std::max(1.f, length(ad));
+            const float aDeg = std::atan2(ad.y, ad.x) * (180.f / PI);
+            sf::RectangleShape shaft({aLen, 1.8f});
+            shaft.setOrigin({0.f, 0.9f});
+            shaft.setPosition(aTail);
+            shaft.setRotation(sf::degrees(aDeg));
             shaft.setFillColor({186, 138, 82});
             window_.draw(shaft);
 
             sf::ConvexShape tip(3);
-            tip.setPoint(0, {6.f, -2.6f});
-            tip.setPoint(1, {6.f, 2.6f});
-            tip.setPoint(2, {12.5f, 0.f});
-            tip.setPosition(bowPos - aim * 1.f);
-            tip.setRotation(sf::degrees(aimDeg));
+            tip.setPoint(0, {-3.f, -2.8f});
+            tip.setPoint(1, {-3.f, 2.8f});
+            tip.setPoint(2, {4.5f, 0.f});
+            tip.setPosition(aTip);
+            tip.setRotation(sf::degrees(aDeg));
             tip.setFillColor(arrowCol);
             window_.draw(tip);
         }
 
         // Front gauntleted hand OVER bow riser grip!
-        drawArmHand(frontShoulder, bowPos + aim * 1.5f);
+        drawArmHand(frontShoulder, bowPos + aim * 1.2f, true);
     }
 
     void drawPlayer() {
-        // Slim grounded hero shadow
-        sf::CircleShape sh(10.f);
-        sh.setScale({1.15f, 0.44f});
-        sh.setOrigin({10.f, 10.f});
+        // Multi-layered soft contact shadow (penumbra + dark core)
+        sf::CircleShape shOuter(13.5f);
+        shOuter.setScale({1.22f, 0.46f});
+        shOuter.setOrigin({13.5f, 13.5f});
+        shOuter.setPosition(player_.pos + sf::Vector2f{0.f, 19.f});
+        shOuter.setFillColor({0, 0, 0, 62});
+        window_.draw(shOuter);
+        sf::CircleShape sh(9.5f);
+        sh.setScale({1.12f, 0.40f});
+        sh.setOrigin({9.5f, 9.5f});
         sh.setPosition(player_.pos + sf::Vector2f{0.f, 18.f});
-        sh.setFillColor({0, 0, 0, 118});
+        sh.setFillColor({0, 0, 0, 128});
         window_.draw(sh);
 
-        const float bob = (player_.state == EntityState::Walk)
-            ? std::abs(std::sin(player_.animTime * 14.f)) * 2.8f
-            : std::sin(player_.animTime * 3.0f) * 1.1f;
-        const float squash = (player_.state == EntityState::Walk)
-            ? std::sin(player_.animTime * 28.f) * 0.03f
-            : 0.f;
+        const bool walking = (player_.state == EntityState::Walk);
+        const float bob = walking ? std::abs(std::sin(player_.animTime * 14.f)) * 2.8f
+                                  : std::sin(player_.animTime * 3.0f) * 1.1f;
+        const float squash = walking ? std::sin(player_.animTime * 28.f) * 0.03f : 0.f;
+        const float stride = walking ? std::sin(player_.animTime * 14.f) * 5.0f : 0.f;
+        const float moveLean = walking ? std::clamp(player_.vel.x / 160.f, -1.f, 1.f) * 5.5f : 0.f;
 
-        // Sleek narrow trailing crimson scarf ribbon (streams behind neck, NEVER wide/chubby!)
+        // Animated stride shadow ovals under boots while walking
+        if (walking) {
+            sf::CircleShape fL(3.2f), fR(3.2f);
+            fL.setScale({1.2f, 0.55f}); fR.setScale({1.2f, 0.55f});
+            fL.setOrigin({3.2f, 3.2f}); fR.setOrigin({3.2f, 3.2f});
+            fL.setPosition(player_.pos + sf::Vector2f{-3.5f + stride * 0.7f, 16.5f - std::abs(stride) * 0.25f});
+            fR.setPosition(player_.pos + sf::Vector2f{3.5f - stride * 0.7f, 16.5f - std::abs(stride) * 0.25f});
+            fL.setFillColor({38, 28, 24, 210}); fR.setFillColor({38, 28, 24, 210});
+            window_.draw(fL); window_.draw(fR);
+        }
+
+        // 2-segment flowing crimson scarf ribbon with secondary trailing wave physics!
         const float backX = player_.facingLeft ? 1.f : -1.f;
-        const float wave = std::sin(globalTime_ * 10.5f) * (player_.state == EntityState::Walk ? 4.5f : 2.0f);
-        sf::ConvexShape scarf(4);
+        const float wave1 = std::sin(globalTime_ * 10.f) * (walking ? 4.2f : 1.8f);
+        const float wave2 = std::sin(globalTime_ * 10.f - 1.1f) * (walking ? 7.0f : 3.2f);
+        sf::ConvexShape scarf(6);
         scarf.setPoint(0, player_.pos + sf::Vector2f{backX * 2.f, -13.f - bob});
-        scarf.setPoint(1, player_.pos + sf::Vector2f{backX * 14.f, -9.f + wave * 0.5f - bob});
-        scarf.setPoint(2, player_.pos + sf::Vector2f{backX * 22.f, -3.f + wave - bob * 0.5f});
-        scarf.setPoint(3, player_.pos + sf::Vector2f{backX * 6.f, -9.f - bob});
-        scarf.setFillColor(player_.sneaking ? sf::Color{126, 28, 42, 180} : sf::Color{186, 36, 52, 232});
+        scarf.setPoint(1, player_.pos + sf::Vector2f{backX * 12.f, -10.f + wave1 * 0.45f - bob});
+        scarf.setPoint(2, player_.pos + sf::Vector2f{backX * 24.f, -4.f + wave2 - bob * 0.4f});
+        scarf.setPoint(3, player_.pos + sf::Vector2f{backX * 20.f, -1.f + wave2 * 0.8f - bob * 0.4f});
+        scarf.setPoint(4, player_.pos + sf::Vector2f{backX * 10.f, -7.f + wave1 * 0.35f - bob});
+        scarf.setPoint(5, player_.pos + sf::Vector2f{backX * 3.f, -9.f - bob});
+        scarf.setFillColor(player_.sneaking ? sf::Color{126, 28, 42, 185} : sf::Color{192, 36, 52, 236});
         window_.draw(scarf);
 
         // Subtle elemental glow around hero when carrying an elemental/magic sword!
         const auto swi = static_cast<std::size_t>(std::clamp(player_.currentSword, 0, 4));
         if (swi > 0 && !player_.downed) {
             const sf::Color ec = getSwords()[swi].arcColor;
-            sf::CircleShape aura(16.f + std::sin(globalTime_ * 4.f) * 2.f);
+            sf::CircleShape aura(17.f + std::sin(globalTime_ * 4.f) * 2.f);
             aura.setOrigin({aura.getRadius(), aura.getRadius()});
             aura.setPosition(player_.pos + sf::Vector2f{0.f, -4.f});
-            aura.setFillColor({ec.r, ec.g, ec.b, 24});
+            aura.setFillColor({ec.r, ec.g, ec.b, 26});
             window_.draw(aura, sf::RenderStates(sf::BlendAdd));
         }
 
-        // Sleek, tall, athletic 28x46 dark-fantasy hunter sprite!
+        // Ultra-sharp 2x HD realistic smooth-shaded hunter sprite!
         sf::Sprite sp(assets_.playerTex);
-        sp.setOrigin({14.f, 27.f});
+        const auto psz = assets_.playerTex.getSize();
+        sp.setOrigin({psz.x * 0.5f, psz.y * 0.59f});
         sp.setPosition(player_.pos + sf::Vector2f{0.f, -bob + (player_.sneaking ? 3.0f : 0.f)});
+        sp.setRotation(sf::degrees(moveLean));
         const float crouchY = player_.sneaking ? 0.87f : 1.0f;
-        constexpr float HERO_SCALE = 1.06f;
+        constexpr float HERO_SCALE = 0.54f; // 56x92 HD texture -> ~30x50 crisp hero!
         sp.setScale({(player_.facingLeft ? -HERO_SCALE : HERO_SCALE) * (1.f + squash), HERO_SCALE * crouchY * (1.f - squash)});
         if (player_.hurtTimer > 0.f) sp.setColor({255, 110, 110});
         else if (player_.invulnTimer > 0.f && static_cast<int>(globalTime_ * 20.f) % 2 == 0) sp.setColor({255, 255, 255, 165});
         else if (player_.sneaking) sp.setColor({150, 198, 204, 215});
-        else if (player_.lightExposure < 0.36f) sp.setColor({182, 198, 218});
+        else if (player_.lightExposure < 0.36f) sp.setColor({186, 202, 222});
         window_.draw(sp);
 
         // Draw carried dead body slung over shoulder when carrying!
@@ -3986,7 +4104,7 @@ private:
             csp.setOrigin({sz.x * 0.5f, sz.y * 0.5f});
             csp.setPosition(player_.pos + sf::Vector2f{player_.facingLeft ? 7.f : -7.f, -5.f});
             csp.setRotation(sf::degrees(player_.facingLeft ? 76.f : -76.f));
-            csp.setScale({0.82f, 0.75f});
+            csp.setScale({0.42f, 0.38f});
             csp.setColor({156, 148, 158, 235});
             window_.draw(csp);
             return;
@@ -4020,24 +4138,36 @@ private:
                                    : (e.kind == EnemyKind::Imp) ? assets_.impTex
                                    : (e.kind == EnemyKind::Brute) ? assets_.bruteTex
                                                                   : assets_.wardenTex;
-            const float sr = e.halfSize.x * 1.05f;
+            // Soft multi-layered contact shadow
+            const float sr = e.halfSize.x * 1.15f;
+            sf::CircleShape shOuter(sr * 1.25f);
+            shOuter.setScale({1.15f, 0.45f});
+            shOuter.setOrigin({sr * 1.25f, sr * 1.25f});
+            shOuter.setPosition(e.pos + sf::Vector2f{0.f, e.halfSize.y + 2.f});
+            shOuter.setFillColor({0, 0, 0, 58});
+            window_.draw(shOuter);
             sf::CircleShape sh(sr);
-            sh.setScale({1.1f, 0.45f});
+            sh.setScale({1.08f, 0.42f});
             sh.setOrigin({sr, sr});
             sh.setPosition(e.pos + sf::Vector2f{0.f, e.halfSize.y + 1.f});
-            sh.setFillColor({0, 0, 0, 108});
+            sh.setFillColor({0, 0, 0, 122});
             window_.draw(sh);
 
-            // Warden enraged orbiting fire orbs
+            // Warden enraged orbiting fire orbs with soft glowing halos
             if (e.kind == EnemyKind::Warden) {
                 const int orbs = e.enraged ? 4 : 2;
                 for (int i = 0; i < orbs; ++i) {
                     const float a = globalTime_ * (e.enraged ? 4.2f : 2.6f) + (2.f * PI * i) / orbs;
-                    const sf::Vector2f op = e.pos + sf::Vector2f{std::cos(a) * 32.f, std::sin(a) * 20.f};
+                    const sf::Vector2f op = e.pos + sf::Vector2f{std::cos(a) * 34.f, std::sin(a) * 20.f};
+                    sf::CircleShape halo(9.5f);
+                    halo.setOrigin({9.5f, 9.5f});
+                    halo.setPosition(op);
+                    halo.setFillColor(e.enraged ? sf::Color{255, 78, 42, 72} : sf::Color{255, 198, 72, 68});
+                    window_.draw(halo, sf::RenderStates(sf::BlendAdd));
                     sf::CircleShape orb(4.2f);
                     orb.setOrigin({4.2f, 4.2f});
                     orb.setPosition(op);
-                    orb.setFillColor(e.enraged ? sf::Color{255, 78, 42} : sf::Color{255, 198, 72});
+                    orb.setFillColor(e.enraged ? sf::Color{255, 118, 62} : sf::Color{255, 224, 112});
                     window_.draw(orb, sf::RenderStates(sf::BlendAdd));
                 }
             }
@@ -4054,21 +4184,63 @@ private:
                 window_.draw(tele);
             }
 
-            const float hop = (e.kind == EnemyKind::Slime) ? std::abs(std::sin(e.animTime * 7.5f)) * 4.5f
-                                                           : std::sin(e.animTime * 6.f) * 1.5f;
-            const float squash = (e.kind == EnemyKind::Slime) ? std::sin(e.animTime * 7.5f) * 0.08f : 0.f;
+            // Lifelike per-species animation: elastic slime wobble, imp hover flap, brute heavy stomp, skeleton lean!
+            const float faceDir = e.facingLeft ? -1.f : 1.f;
+            float hop = 0.f, squashX = 1.f, squashY = 1.f, tiltDeg = 0.f;
+            if (e.kind == EnemyKind::Slime) {
+                hop = std::abs(std::sin(e.animTime * 7.2f)) * 5.2f;
+                const float w = std::sin(e.animTime * 7.2f);
+                squashX = 1.f + w * 0.12f;
+                squashY = 1.f - w * 0.10f;
+            } else if (e.kind == EnemyKind::Imp) {
+                hop = 5.5f + std::sin(e.animTime * 8.5f) * 3.8f; // true airborne hover
+                squashX = 1.f + std::cos(e.animTime * 16.f) * 0.08f; // rhythmic wingbeat flap!
+                tiltDeg = (e.alerted ? 8.f : 4.f) * faceDir;
+                // Animated charging ember sphere right before fireball spit
+                if (e.state == EntityState::Attack && !e.didAttackEffect) {
+                    sf::CircleShape chg(4.5f + std::sin(globalTime_ * 30.f) * 1.4f);
+                    chg.setOrigin({chg.getRadius(), chg.getRadius()});
+                    chg.setPosition(e.pos + e.attackDir * 14.f + sf::Vector2f{0.f, -hop});
+                    chg.setFillColor({255, 158, 48, 220});
+                    window_.draw(chg, sf::RenderStates(sf::BlendAdd));
+                }
+            } else if (e.kind == EnemyKind::Skeleton) {
+                hop = std::abs(std::sin(e.animTime * 10.f)) * 1.8f;
+                tiltDeg = std::sin(e.animTime * 10.f) * 4.5f + (e.alerted ? 6.f * faceDir : 0.f);
+            } else if (e.kind == EnemyKind::Brute) {
+                hop = std::abs(std::sin(e.animTime * 5.5f)) * 1.6f;
+                tiltDeg = std::sin(e.animTime * 5.5f) * 5.5f;
+                if (e.state == EntityState::Attack && !e.didAttackEffect) tiltDeg += -12.f * faceDir; // axe windup!
+            } else {
+                hop = std::sin(e.animTime * 3.8f) * 2.2f; // menacing boss float
+                squashY = 1.f + std::sin(e.animTime * 3.8f) * 0.025f;
+                if (e.state == EntityState::Attack && !e.didAttackEffect) tiltDeg += -9.f * faceDir;
+            }
+
+            // Ultra-sharp 2x HD realistic smooth-shaded enemy sprite!
             sf::Sprite sp(tex);
             const auto sz = tex.getSize();
             sp.setOrigin({sz.x * 0.5f, sz.y * 0.5f});
             sp.setPosition(e.pos + sf::Vector2f{0.f, -hop});
-            const float scale = (e.kind == EnemyKind::Warden) ? 1.28f : 1.1f;
-            sp.setScale({(e.facingLeft ? -scale : scale) * (1.f + squash), scale * (1.f - squash)});
+            sp.setRotation(sf::degrees(tiltDeg));
+            const float baseScale = (e.kind == EnemyKind::Warden) ? 0.64f : 0.56f;
+            sp.setScale({(e.facingLeft ? -baseScale : baseScale) * squashX, baseScale * squashY});
             if (e.flashTimer > 0.f) sp.setColor({255, 255, 255});
             else if (e.chillTimer > 0.f) sp.setColor({148, 224, 255});
             else if (e.burnTimer > 0.f) sp.setColor({255, 168, 96});
             else if (e.enraged) sp.setColor({255, 192, 178});
             else if (e.state == EntityState::Attack && !e.didAttackEffect) sp.setColor({255, 168, 128});
             window_.draw(sp);
+
+            // Live metallic sword/axe glint on Skeleton/Brute/Warden wind-up attacks!
+            if ((e.kind == EnemyKind::Skeleton || e.kind == EnemyKind::Brute || e.kind == EnemyKind::Warden) &&
+                e.state == EntityState::Attack && !e.didAttackEffect) {
+                sf::CircleShape glint(e.kind == EnemyKind::Warden ? 7.f : 4.5f);
+                glint.setOrigin({glint.getRadius(), glint.getRadius()});
+                glint.setPosition(e.pos + sf::Vector2f{faceDir * 14.f, -14.f - hop});
+                glint.setFillColor({255, 232, 168, 220});
+                window_.draw(glint, sf::RenderStates(sf::BlendAdd));
+            }
 
             // Bright white hit-flash additive pass
             if (e.flashTimer > 0.f) {
@@ -4691,8 +4863,9 @@ private:
         const SwordDef activeSw = getSwords()[activeSwi];
         sf::Sprite swIcon(assets_.swordTexSet[activeSwi]);
         swIcon.setPosition({358.f, static_cast<float>(WIN_H - 46)});
-        swIcon.setScale({0.95f, 0.95f});
+        swIcon.setScale({0.48f, 0.48f});
         window_.draw(swIcon);
+        // Subtle holding mode hint on HUD quick bar
         drawUiText((local.holdingSword ? "* " : "") + activeSw.name, {392.f, static_cast<float>(WIN_H - 46)},
                    local.holdingSword ? activeSw.arcColor : sf::Color{148, 158, 178}, 11);
 
@@ -5326,7 +5499,7 @@ private:
         remoteActionLatch_ = 0;
 
         if ((act & (1u << 8)) && !partner_.carryingBody) {
-            cycleGunFor(partner_, true);
+            cycleSwordFor(partner_, true);
         }
         if ((act & (1u << 1)) && partner_.gunCooldown <= 0.f && !partner_.carryingBody) {
             int totalA = partner_.ammo + partner_.reserveAmmo;
@@ -5342,6 +5515,7 @@ private:
                 partner_.gunAmmo[gi] = partner_.ammo;
                 partner_.gunReserve[gi] = partner_.reserveAmmo;
                 partner_.gunCooldown = gun.fireCd;
+                partner_.holdingSword = false;
                 partner_.muzzleFlash = 1.f;
                 const sf::Vector2f spawn = partner_.pos + partner_.aimDir * 14.f;
                 const int baseDmg = std::max(1, static_cast<int>(partner_.attack * gun.dmgMult));
@@ -5363,6 +5537,8 @@ private:
         if ((act & (1u << 2)) && partner_.knifeCooldown <= 0.f && !partner_.carryingBody) {
             partner_.knifeCooldown = 0.30f;
             partner_.attackTimer = 0.18f;
+            partner_.holdingSword = true;
+            partner_.comboStep = (partner_.comboStep + 1) % 2;
             const auto swi = static_cast<std::size_t>(std::clamp(partner_.currentSword, 0, 4));
             const SwordDef sw = getSwords()[swi];
             const float ang = std::atan2(partner_.aimDir.y, partner_.aimDir.x);
@@ -5658,16 +5834,23 @@ private:
         // Play INSTANT local visual & audio feedback on Client for PUBG-style responsiveness!
         if (mode_ == GameMode::Playing) {
             if (pendingTouch_.knife) {
+                const auto swi = static_cast<std::size_t>(std::clamp(partner_.currentSword, 0, 4));
+                const SwordDef sw = getSwords()[swi];
+                partner_.holdingSword = true;
+                partner_.comboStep = (partner_.comboStep + 1) % 2;
                 const float ang = std::atan2(partner_.aimDir.y, partner_.aimDir.x);
-                slashes_.push_back({partner_.pos, ang, 1.35f, partner_.knifeReach * 0.9f, 0.13f, 0.13f, {140, 246, 228}, false});
-                partner_.attackTimer = 0.14f;
+                slashes_.push_back({partner_.pos, ang, 1.48f, (partner_.knifeReach + sw.reachBonus) * 0.92f,
+                                    0.15f, 0.15f, sw.arcColor, sw.effect != SwordEffect::None});
+                partner_.attackTimer = 0.18f;
                 audio_.play(Sfx::Swing, 58.f, 1.25f, false);
             }
             if (pendingTouch_.reload && !partner_.carryingBody) {
-                cycleGun();
+                pendingTouch_.reload = false;
+                cycleSword();
             }
             if (pendingTouch_.fire) {
                 if ((partner_.ammo + partner_.reserveAmmo) > 0) {
+                    partner_.holdingSword = false;
                     partner_.muzzleFlash = 1.f;
                     audio_.play(Sfx::SilentShot, 60.f, 1.05f, false);
                 }
@@ -5923,9 +6106,10 @@ private:
             window_.draw(sh);
 
             sf::Sprite sp(assets_.playerTex);
-            sp.setOrigin({14.f, 27.f});
+            const auto psz = assets_.playerTex.getSize();
+            sp.setOrigin({psz.x * 0.5f, psz.y * 0.59f});
             sp.setPosition(rp.pos + sf::Vector2f{0.f, rp.sneaking ? 3.0f : 0.f});
-            sp.setScale({rp.facingLeft ? -1.06f : 1.06f, rp.sneaking ? 0.92f : 1.06f});
+            sp.setScale({rp.facingLeft ? -0.54f : 0.54f, rp.sneaking ? 0.47f : 0.54f});
             sp.setColor(isOfflineGhost ? sf::Color{sc.r, sc.g, sc.b, 115} : sc);
             window_.draw(sp);
 
@@ -5939,7 +6123,7 @@ private:
                 csp.setOrigin({sz.x * 0.5f, sz.y * 0.5f});
                 csp.setPosition(rp.pos + sf::Vector2f{rp.facingLeft ? 7.f : -7.f, -5.f});
                 csp.setRotation(sf::degrees(rp.facingLeft ? 76.f : -76.f));
-                csp.setScale({0.82f, 0.75f});
+                csp.setScale({0.42f, 0.38f});
                 csp.setColor({156, 148, 158, isOfflineGhost ? std::uint8_t{110} : std::uint8_t{235}});
                 window_.draw(csp);
             } else {
@@ -6274,7 +6458,7 @@ private:
         }
 
         drawUiText(hasCheckpoint_
-                       ? ("Saved Boss Checkpoint: Floor " + std::to_string(saveData_.savedFloor) + "  ·  [N] New Run (Fl 1)  ·  Best Floor: " + std::to_string(bestFloor_))
+                       ? ("Saved Level: Floor " + std::to_string(saveData_.savedFloor) + "  ·  [N] New Run (Fl 1)  ·  Best Floor: " + std::to_string(bestFloor_))
                        : ("W/S, Mouse or Touch  ·  Best Floor: " + std::to_string(bestFloor_)),
                    {WIN_W * 0.5f, 650.f}, {168, 178, 198}, 15, true);
     }
@@ -6364,7 +6548,7 @@ private:
             bs.setOrigin({bsz.x * 0.5f, bsz.y * 0.5f});
             bs.setPosition({x + cw * 0.5f, row1Y + 70.f});
             bs.setRotation(sf::degrees(-25.f));
-            bs.setScale({2.1f, 2.1f});
+            bs.setScale({1.05f, 1.05f});
             window_.draw(bs);
             drawUiText(guns[ui].arrowName, {x + cw * 0.5f, row1Y + 112.f}, guns[ui].tracerColor, 13, true);
             drawUiText(guns[ui].desc, {x + cw * 0.5f, row1Y + 138.f}, {204, 212, 232}, 12, true);
@@ -6401,7 +6585,7 @@ private:
             ss.setOrigin({ssz.x * 0.5f, ssz.y * 0.5f});
             ss.setPosition({x + cw * 0.5f, row2Y + 72.f});
             ss.setRotation(sf::degrees(-18.f));
-            ss.setScale({3.6f, 3.6f});
+            ss.setScale({1.8f, 1.8f});
             window_.draw(ss);
             drawUiText(swords[ui].desc, {x + cw * 0.5f, row2Y + 124.f}, {204, 212, 232}, 13, true);
             drawUiText(st, {x + cw * 0.5f, row2Y + 164.f}, bc, 15, true);

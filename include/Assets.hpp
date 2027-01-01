@@ -153,6 +153,76 @@ private:
         tex.setSmooth(smooth);
     }
 
+    // 2x HD painterly/realistic shading pass: smooth corner beveling, directional key-light,
+    // ambient occlusion, colored rim light, subtle surface micro-grain, and bilinear smoothing!
+    static void uploadRealistic(sf::Texture& tex, const sf::Image& src, sf::Color rimCol = {148, 188, 224}, float rimStrength = 0.22f, int seed = 17) {
+        const auto sz = src.getSize();
+        const int sw = static_cast<int>(sz.x);
+        const int sh = static_cast<int>(sz.y);
+        const int dw = sw * 2;
+        const int dh = sh * 2;
+        sf::Image out({static_cast<unsigned>(dw), static_cast<unsigned>(dh)}, sf::Color::Transparent);
+
+        auto sample = [&](int x, int y) -> sf::Color {
+            if (x < 0 || y < 0 || x >= sw || y >= sh) return sf::Color::Transparent;
+            return src.getPixel({static_cast<unsigned>(x), static_cast<unsigned>(y)});
+        };
+
+        for (int dy = 0; dy < dh; ++dy) {
+            const float ny = (static_cast<float>(dy) + 0.5f) / static_cast<float>(dh); // 0=top, 1=bottom
+            for (int dx = 0; dx < dw; ++dx) {
+                const float nx = (static_cast<float>(dx) + 0.5f) / static_cast<float>(dw); // 0=left, 1=right
+                const int sx = dx / 2;
+                const int sy = dy / 2;
+                const sf::Color base = sample(sx, sy);
+                if (base.a == 0) continue;
+
+                // Soft sub-pixel 2x2 neighborhood blend for velvety rounded edges
+                const int ox = (dx % 2 == 0) ? -1 : 1;
+                const int oy = (dy % 2 == 0) ? -1 : 1;
+                const sf::Color hx = sample(sx + ox, sy);
+                const sf::Color hy = sample(sx, sy + oy);
+                const sf::Color dg = sample(sx + ox, sy + oy);
+
+                float r = base.r, g = base.g, b = base.b, a = base.a;
+                int w = 4;
+                if (hx.a > 0) { r += hx.r * 0.5f; g += hx.g * 0.5f; b += hx.b * 0.5f; w += 0; }
+                if (hy.a > 0) { r += hy.r * 0.5f; g += hy.g * 0.5f; b += hy.b * 0.5f; w += 0; }
+                const float div = 4.f + (hx.a > 0 ? 0.5f : 0.f) + (hy.a > 0 ? 0.5f : 0.f);
+                // Smooth outer stair-step corners gently
+                const bool emptyCorner = (hx.a == 0 && hy.a == 0 && dg.a == 0);
+                if (emptyCorner) a *= 0.58f;
+
+                // Directional top-left key light + bottom-right ambient occlusion
+                const float keyLight = (1.f - nx) * 0.52f + (1.f - ny) * 0.68f; // ~0..1.2
+                float shadeMult = 0.84f + keyLight * 0.28f;
+                // Subtle micro-texture grain (leather, iron, cloth depth)
+                const float grain = (static_cast<float>(hash2(dx, dy, seed)) / 255.f - 0.5f) * 0.08f;
+                shadeMult += grain;
+
+                // Colored rim highlight along upper-left & top silhouette edges
+                const bool isRim = (sample(sx - 1, sy).a == 0 || sample(sx, sy - 1).a == 0 || sample(sx + 1, sy).a == 0);
+                float rr = (r / div) * shadeMult;
+                float gg = (g / div) * shadeMult;
+                float bb = (b / div) * shadeMult;
+                if (isRim && (base.r + base.g + base.b) > 75) {
+                    const float rm = rimStrength * ((ny < 0.65f) ? 1.0f : 0.45f);
+                    rr = rr * (1.f - rm) + rimCol.r * rm;
+                    gg = gg * (1.f - rm) + rimCol.g * rm;
+                    bb = bb * (1.f - rm) + rimCol.b * rm;
+                }
+                (void)w;
+                out.setPixel({static_cast<unsigned>(dx), static_cast<unsigned>(dy)}, {
+                    static_cast<std::uint8_t>(std::clamp(static_cast<int>(rr), 0, 255)),
+                    static_cast<std::uint8_t>(std::clamp(static_cast<int>(gg), 0, 255)),
+                    static_cast<std::uint8_t>(std::clamp(static_cast<int>(bb), 0, 255)),
+                    static_cast<std::uint8_t>(std::clamp(static_cast<int>(a), 0, 255))
+                });
+            }
+        }
+        upload(tex, out, true);
+    }
+
     void loadFont() {
         const char* candidates[] = {
             "font.ttf",
@@ -498,8 +568,8 @@ private:
         rect(img, 15, 41, 4, 2, {28, 22, 20});
         px(img, 9, 41, {78, 86, 108}); px(img, 18, 41, {78, 86, 108}); // steel toe glint
 
-        outline(img);
-        upload(playerTex, img);
+        outline(img, {10, 12, 18, 235});
+        uploadRealistic(playerTex, img, {118, 236, 232}, 0.24f, 101);
     }
 
     void buildSlime() {
@@ -524,8 +594,8 @@ private:
         rect(img, 16, 13, 3, 3, {14, 36, 24});
         rect(img, 8, 14, 2, 1, {218, 255, 112});
         rect(img, 17, 14, 2, 1, {218, 255, 112});
-        outline(img);
-        upload(slimeTex, img);
+        outline(img, {12, 32, 20, 220});
+        uploadRealistic(slimeTex, img, {146, 255, 198}, 0.28f, 202);
     }
 
     void buildSkeleton() {
@@ -565,8 +635,8 @@ private:
         rect(img, 21, 5, 2, 14, {178, 192, 214});
         rect(img, 21, 5, 1, 12, {236, 244, 255});
         rect(img, 19, 17, 6, 2, {186, 152, 72});
-        outline(img);
-        upload(skeletonTex, img);
+        outline(img, {14, 12, 18, 235});
+        uploadRealistic(skeletonTex, img, {218, 208, 196}, 0.22f, 303);
     }
 
     void buildImp() {
@@ -599,8 +669,8 @@ private:
         rect(img, 14, 20, 4, 5, {124, 28, 28});
         rect(img, 7, 24, 5, 2, {48, 20, 22});
         rect(img, 14, 24, 5, 2, {48, 20, 22});
-        outline(img);
-        upload(impTex, img);
+        outline(img, {26, 10, 16, 235});
+        uploadRealistic(impTex, img, {255, 148, 78}, 0.28f, 404);
     }
 
     void buildBrute() {
@@ -639,8 +709,8 @@ private:
         rect(img, 19, 27, 6, 7, {56, 48, 66});
         rect(img, 8, 32, 7, 3, {36, 30, 42});
         rect(img, 19, 32, 7, 3, {36, 30, 42});
-        outline(img);
-        upload(bruteTex, img);
+        outline(img, {14, 12, 20, 238});
+        uploadRealistic(bruteTex, img, {236, 164, 96}, 0.22f, 505);
     }
 
     void buildWarden() {
@@ -682,8 +752,8 @@ private:
         rect(img, 25, 36, 7, 7, {66, 48, 62});
         rect(img, 11, 41, 9, 3, {214, 164, 58});
         rect(img, 24, 41, 9, 3, {214, 164, 58});
-        outline(img);
-        upload(wardenTex, img);
+        outline(img, {22, 8, 16, 240});
+        uploadRealistic(wardenTex, img, {255, 168, 72}, 0.30f, 606);
     }
 
     void buildProps() {
@@ -889,23 +959,23 @@ private:
         // [0] Hunter's Shortbow (warm oak + ivory tips)
         {
             const sf::Image img = buildBowTex(18, 28, {126, 82, 46}, {178, 128, 76}, {246, 224, 152}, {152, 112, 68}, false, false);
-            upload(gunTex, img);
-            upload(gunTexSet[0], img);
+            uploadRealistic(gunTex, img, {255, 228, 168}, 0.20f, 701);
+            uploadRealistic(gunTexSet[0], img, {255, 228, 168}, 0.20f, 701);
         }
         // [1] Ashwood Longbow (pale ash + glowing teal broadhead runes)
         {
             const sf::Image img = buildBowTex(20, 34, {92, 124, 122}, {162, 232, 222}, {92, 248, 224}, {118, 242, 224}, false, true);
-            upload(gunTexSet[1], img);
+            uploadRealistic(gunTexSet[1], img, {118, 248, 228}, 0.26f, 702);
         }
         // [2] Obsidian Recurve (dark forged recurve + violet void energy)
         {
             const sf::Image img = buildBowTex(20, 30, {48, 42, 68}, {122, 92, 178}, {204, 124, 255}, {188, 112, 255}, true, true);
-            upload(gunTexSet[2], img);
+            uploadRealistic(gunTexSet[2], img, {204, 138, 255}, 0.28f, 703);
         }
         // [3] Sunfire Warbow (gilded bronze recurve + blazing ember tips)
         {
             const sf::Image img = buildBowTex(22, 34, {138, 66, 36}, {246, 158, 62}, {255, 220, 92}, {255, 118, 42}, true, true);
-            upload(gunTexSet[3], img);
+            uploadRealistic(gunTexSet[3], img, {255, 178, 72}, 0.30f, 704);
         }
 
         // 5 Distinct Collectible/Purchasable Swords (swordTexSet[0..4] + knifeTex alias)
@@ -936,24 +1006,24 @@ private:
         };
         { // [0] Iron Blade (Starter)
             const sf::Image img = buildSwordTex({112, 126, 148}, {178, 198, 222}, {244, 250, 255}, {204, 174, 92}, {152, 188, 214}, false);
-            upload(knifeTex, img);
-            upload(swordTexSet[0], img);
+            uploadRealistic(knifeTex, img, {230, 244, 255}, 0.28f, 801);
+            uploadRealistic(swordTexSet[0], img, {230, 244, 255}, 0.28f, 801);
         }
         { // [1] Emberbrand (Fire Sword)
             const sf::Image img = buildSwordTex({148, 48, 28}, {238, 108, 36}, {255, 232, 132}, {214, 158, 62}, {255, 196, 68}, true);
-            upload(swordTexSet[1], img);
+            uploadRealistic(swordTexSet[1], img, {255, 178, 68}, 0.34f, 802);
         }
         { // [2] Frostfang (Ice Sword)
             const sf::Image img = buildSwordTex({52, 122, 168}, {116, 214, 255}, {232, 252, 255}, {156, 206, 236}, {178, 250, 255}, true);
-            upload(swordTexSet[2], img);
+            uploadRealistic(swordTexSet[2], img, {148, 242, 255}, 0.34f, 803);
         }
         { // [3] Stormreaver (Lightning Magic Sword)
             const sf::Image img = buildSwordTex({68, 56, 142}, {158, 126, 255}, {242, 232, 255}, {212, 188, 112}, {118, 238, 255}, true);
-            upload(swordTexSet[3], img);
+            uploadRealistic(swordTexSet[3], img, {186, 224, 255}, 0.34f, 804);
         }
         { // [4] Voidbane (Shadow Magic Sword)
             const sf::Image img = buildSwordTex({52, 16, 66}, {162, 42, 126}, {255, 128, 214}, {118, 92, 138}, {255, 72, 164}, true);
-            upload(swordTexSet[4], img);
+            uploadRealistic(swordTexSet[4], img, {255, 96, 196}, 0.34f, 805);
         }
         // Feathered Arrow Quiver Bundle Pickup
         {
@@ -1000,8 +1070,8 @@ private:
             // Planted broadsword in front
             rect(img, 19, 14, 2, 14, {176, 188, 206});
             rect(img, 17, 14, 6, 2, {196, 164, 78});
-            outline(img);
-            upload(knightStatueTex, img);
+            outline(img, {16, 16, 22, 235});
+            uploadRealistic(knightStatueTex, img, {186, 202, 228}, 0.24f, 901);
         }
         // Tall Library Bookshelf
         {
