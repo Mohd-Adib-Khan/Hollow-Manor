@@ -69,15 +69,15 @@ public:
 
     static std::array<TouchButtonDef, static_cast<std::size_t>(TouchBtn::Count)> defaultButtons() {
         return {{
-            {TouchBtn::Knife,    "KNIFE", {1206.f, 578.f}, 36.f, {92, 248, 224}},
+            {TouchBtn::Knife,    "SWORD", {1206.f, 578.f}, 36.f, {92, 248, 224}},
             {TouchBtn::Bomb,     "BOMB",  {1206.f, 488.f}, 33.f, {255, 128, 68}},
             {TouchBtn::Interact, "USE/E", {1126.f, 408.f}, 36.f, {126, 255, 198}},
             {TouchBtn::Dash,     "DASH",  {918.f,  646.f}, 34.f, {118, 218, 255}},
             {TouchBtn::Sneak,    "SNEAK", {238.f,  638.f}, 34.f, {82, 246, 178}},
             {TouchBtn::Potion,   "HEAL",  {1008.f, 646.f}, 32.f, {255, 108, 138}},
-            {TouchBtn::SwapGun,  "GUN",   {1206.f, 398.f}, 31.f, {196, 178, 255}},
+            {TouchBtn::SwapGun,  "BOW",   {1206.f, 398.f}, 31.f, {196, 178, 255}},
             {TouchBtn::Shop,     "SHOP",  {1206.f, 316.f}, 30.f, {255, 224, 96}},
-            {TouchBtn::Reload,   "RLD",   {1118.f, 326.f}, 31.f, {255, 196, 86}}
+            {TouchBtn::Reload,   "QUIV",  {1118.f, 326.f}, 31.f, {255, 196, 86}}
         }};
     }
 

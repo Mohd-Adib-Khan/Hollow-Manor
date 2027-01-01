@@ -46,9 +46,17 @@ struct Assets {
     sf::Texture gunTex;
     std::array<sf::Texture, 4> gunTexSet;
     sf::Texture knifeTex;
+    std::array<sf::Texture, 5> swordTexSet;
     sf::Texture skullTex;
     sf::Texture bonesTex;
     sf::Texture ammoTex;
+    sf::Texture knightStatueTex;
+    sf::Texture bookshelfTex;
+    sf::Texture tableTex;
+    sf::Texture bannerTex;
+    sf::Texture sarcophagusTex;
+    sf::Texture clockTex;
+    sf::Texture loreNoteTex;
     sf::Image windowIcon;
 
     Assets() {
@@ -392,174 +400,288 @@ private:
     }
 
     void buildPlayer() {
-        // Clearly human stealth detective (visible face, hair, warm skin, trench coat)
-        sf::Image img({24, 24}, sf::Color::Transparent);
-        // Dark brown messy hair
-        rect(img, 8, 1, 8, 3, {48, 34, 26});
-        rect(img, 7, 2, 10, 3, {62, 44, 34});
-        px(img, 7, 5, {48, 34, 26});
-        // Warm human face & jaw
-        rect(img, 8, 4, 8, 6, {236, 188, 148});
-        rect(img, 8, 8, 8, 2, {214, 164, 126});
-        // Human eyes & brows
-        px(img, 9, 5, {52, 36, 26}); px(img, 10, 5, {52, 36, 26});
-        px(img, 13, 5, {52, 36, 26}); px(img, 14, 5, {52, 36, 26});
-        rect(img, 9, 6, 2, 2, {34, 38, 48});
-        rect(img, 13, 6, 2, 2, {34, 38, 48});
-        px(img, 9, 6, {245, 248, 255});
-        px(img, 13, 6, {245, 248, 255});
-        // Subtle green ear-comm dot
-        px(img, 16, 6, {82, 248, 182});
-        // Neck & crisp shirt collar + burgundy tie/scarf
-        rect(img, 10, 9, 4, 2, {222, 174, 134});
-        rect(img, 8, 10, 8, 2, {226, 224, 218});
-        rect(img, 11, 10, 2, 5, {164, 38, 52});
-        // Tailored dark trench coat & shoulders
-        rect(img, 5, 11, 14, 9, {46, 52, 68});
-        rect(img, 6, 10, 3, 4, {64, 72, 92});
-        rect(img, 15, 10, 3, 4, {64, 72, 92});
-        // Coat lapels
-        rect(img, 8, 11, 2, 4, {66, 74, 94});
-        rect(img, 14, 11, 2, 4, {66, 74, 94});
-        // Human hands visible at sleeves
-        rect(img, 4, 16, 2, 2, {236, 188, 148});
-        rect(img, 18, 16, 2, 2, {236, 188, 148});
-        // Leather belt & brass buckle
-        rect(img, 6, 16, 12, 2, {74, 48, 32});
-        rect(img, 11, 16, 2, 2, {226, 186, 78});
-        // Trousers & boots
-        rect(img, 7, 18, 4, 3, {36, 38, 48});
-        rect(img, 13, 18, 4, 3, {36, 38, 48});
-        rect(img, 7, 21, 4, 2, {28, 22, 20});
-        rect(img, 13, 21, 4, 2, {28, 22, 20});
+        // Ultra-detailed, sleek athletic dark-fantasy hunter (28x46 — lean V-taper, rich shading & trim!)
+        sf::Image img({28, 46}, sf::Color::Transparent);
+
+        // Angled leather back quiver + 3 distinct fletched arrows peeking over shoulder
+        px(img, 18, 4, {255, 224, 128}); px(img, 19, 5, {236, 212, 138});
+        px(img, 20, 3, {92, 248, 224});  px(img, 21, 4, {92, 248, 224});
+        px(img, 22, 5, {255, 138, 62});
+        for (int i = 0; i < 11; ++i) {
+            px(img, 19 - i / 3, 6 + i, {118, 76, 44});
+            px(img, 20 - i / 3, 6 + i, {78, 48, 28});
+            if (i == 4 || i == 8) px(img, 20 - i / 3, 6 + i, {196, 162, 82}); // brass quiver bands
+        }
+
+        // Sleek pointed assassin hood / cowl (crisp silhouette, stitching & moonlit crest)
+        rect(img, 11, 1, 6, 2, {56, 68, 96});
+        rect(img, 10, 2, 8, 3, {36, 44, 64});
+        rect(img, 9, 4, 10, 7, {28, 34, 52});
+        rect(img, 10, 3, 8, 1, {112, 134, 174}); // bright moonlit edge rim
+        px(img, 9, 5, {82, 102, 138});
+        px(img, 18, 5, {82, 102, 138});
+        px(img, 14, 2, {82, 98, 132}); // center seam stitch
+        px(img, 14, 4, {72, 86, 118});
+        // Deep shadowed visor + sharp fierce glowing hunter eyes
+        rect(img, 10, 6, 8, 5, {12, 12, 20});
+        rect(img, 11, 7, 2, 1, {86, 255, 224});
+        rect(img, 15, 7, 2, 1, {86, 255, 224});
+        px(img, 12, 7, {238, 255, 252});
+        px(img, 16, 7, {238, 255, 252});
+        // Subtle shadowed bridge/mask + stitched collar
+        rect(img, 11, 9, 6, 2, {44, 46, 62});
+        px(img, 12, 9, {64, 68, 86}); px(img, 15, 9, {64, 68, 86});
+
+        // Dramatic V-collar crimson scarf with golden rune brooch
+        rect(img, 9, 11, 10, 2, {168, 30, 44});
+        rect(img, 10, 11, 8, 1, {232, 62, 76});
+        rect(img, 12, 12, 4, 2, {138, 24, 38});
+        rect(img, 13, 12, 2, 1, {248, 208, 96}); // glowing gold brooch
+        px(img, 13, 13, {186, 142, 54});
+
+        // Layered beveled steel pauldrons with rim highlights & rivets
+        rect(img, 7, 13, 4, 3, {62, 72, 96});
+        rect(img, 7, 13, 3, 1, {158, 178, 214});
+        px(img, 7, 15, {218, 182, 88}); // left rivet
+        rect(img, 17, 13, 4, 3, {62, 72, 96});
+        rect(img, 18, 13, 3, 1, {158, 178, 214});
+        px(img, 20, 15, {218, 182, 88}); // right rivet
+
+        // Athletic V-taper brigandine cuirass + silver chest trim
+        rect(img, 10, 13, 8, 6, {48, 56, 78});
+        rect(img, 11, 14, 6, 4, {82, 94, 124});
+        rect(img, 12, 14, 4, 2, {132, 150, 186});
+        px(img, 13, 15, {92, 248, 224}); px(img, 14, 15, {92, 248, 224}); // subtle ranger crest
+        // Narrow sculpted waist (6px wide!) with laced leather jerkin
+        rect(img, 11, 19, 6, 5, {38, 44, 64});
+        px(img, 13, 20, {126, 84, 48}); px(img, 14, 21, {126, 84, 48});
+        // Diagonal leather quiver strap & brass buckle
+        for (int i = 0; i < 6; ++i) {
+            px(img, 11 + i, 20 - i, {134, 88, 48});
+        }
+        px(img, 14, 17, {236, 198, 92});
+
+        // Utility belt + ornate buckle + tiny crimson potion vial on hip!
+        rect(img, 10, 23, 8, 2, {82, 54, 34});
+        rect(img, 13, 23, 2, 2, {242, 202, 92});
+        px(img, 10, 25, {255, 76, 108}); // hip tonic vial glint
+        px(img, 17, 24, {124, 84, 48});  // pouch
+
+        // Lean armored arms, steel bracers & leather gauntlets
+        rect(img, 6, 16, 3, 5, {42, 48, 68});
+        rect(img, 6, 20, 3, 2, {118, 134, 166}); // left steel bracer
+        rect(img, 6, 22, 3, 3, {98, 66, 42});
+        rect(img, 19, 16, 3, 5, {42, 48, 68});
+        rect(img, 19, 20, 3, 2, {118, 134, 166}); // right steel bracer
+        rect(img, 19, 22, 3, 3, {98, 66, 42});
+
+        // Split slim tattered long-coat tails flanking athletic legs
+        rect(img, 8, 25, 3, 10, {26, 32, 48});
+        rect(img, 7, 30, 2, 7, {22, 26, 40});
+        rect(img, 17, 25, 3, 10, {26, 32, 48});
+        rect(img, 19, 30, 2, 7, {22, 26, 40});
+        // Fine silver-slate hem trim
+        px(img, 8, 34, {92, 108, 142}); px(img, 19, 34, {92, 108, 142});
+        px(img, 7, 36, {158, 42, 56}); px(img, 20, 36, {158, 42, 56}); // subtle crimson lining
+
+        // Long athletic legs with thigh strap & tall buckled gothic boots
+        rect(img, 10, 25, 3, 9, {42, 46, 64});
+        rect(img, 15, 25, 3, 9, {42, 46, 64});
+        rect(img, 15, 28, 3, 1, {118, 76, 44}); // thigh dagger strap
+        rect(img, 10, 32, 3, 2, {146, 164, 196}); // left knee plate
+        rect(img, 15, 32, 3, 2, {146, 164, 196}); // right knee plate
+        rect(img, 10, 34, 3, 8, {48, 34, 28});
+        rect(img, 15, 34, 3, 8, {48, 34, 28});
+        px(img, 11, 35, {232, 190, 88}); px(img, 16, 35, {232, 190, 88}); // boot buckles
+        px(img, 11, 38, {232, 190, 88}); px(img, 16, 38, {232, 190, 88});
+        rect(img, 9, 41, 4, 2, {28, 22, 20});
+        rect(img, 15, 41, 4, 2, {28, 22, 20});
+        px(img, 9, 41, {78, 86, 108}); px(img, 18, 41, {78, 86, 108}); // steel toe glint
+
         outline(img);
         upload(playerTex, img);
     }
 
     void buildSlime() {
-        sf::Image img({22, 22}, sf::Color::Transparent);
-        rect(img, 5, 9, 12, 10, {56, 206, 122});
-        rect(img, 7, 7, 8, 3, {96, 242, 158});
-        rect(img, 3, 12, 16, 6, {44, 178, 102});
-        rect(img, 4, 17, 14, 2, {30, 126, 72});
-        // Inner core bubbles
-        rect(img, 11, 10, 2, 2, {126, 255, 178});
-        rect(img, 14, 14, 2, 2, {82, 228, 142});
-        // Glossy specular highlight
-        rect(img, 6, 9, 3, 2, {206, 255, 222});
-        rect(img, 5, 11, 2, 2, {162, 252, 194});
-        // Eyes
-        rect(img, 7, 13, 2, 3, {18, 44, 28});
-        rect(img, 13, 13, 2, 3, {18, 44, 28});
-        px(img, 7, 13, {228, 255, 236});
-        px(img, 13, 13, {228, 255, 236});
+        // Detailed Abyssal Acid-Ooze Slime (26x26) with submerged skull & rising bubbles
+        sf::Image img({26, 26}, sf::Color::Transparent);
+        rect(img, 6, 8, 14, 13, {36, 164, 102});
+        rect(img, 8, 6, 10, 4, {76, 228, 148});
+        rect(img, 3, 12, 20, 8, {30, 142, 86});
+        rect(img, 4, 19, 18, 3, {20, 96, 58});
+        // Translucent jelly highlight layers
+        rect(img, 6, 8, 5, 3, {178, 255, 208});
+        rect(img, 5, 11, 3, 3, {126, 250, 176});
+        // Tiny submerged bone/skull silhouette floating inside ooze!
+        rect(img, 13, 11, 4, 3, {196, 232, 208, 160});
+        px(img, 14, 12, {22, 82, 52}); px(img, 16, 12, {22, 82, 52});
+        // Glowing venom core bubbles
+        rect(img, 16, 16, 2, 2, {168, 255, 112});
+        px(img, 9, 17, {192, 255, 148});
+        px(img, 11, 4, {96, 248, 158}); // floating bubble
+        // Fierce predatory eyes
+        rect(img, 7, 13, 3, 3, {14, 36, 24});
+        rect(img, 16, 13, 3, 3, {14, 36, 24});
+        rect(img, 8, 14, 2, 1, {218, 255, 112});
+        rect(img, 17, 14, 2, 1, {218, 255, 112});
         outline(img);
         upload(slimeTex, img);
     }
 
     void buildSkeleton() {
-        sf::Image img({24, 24}, sf::Color::Transparent);
-        // Ribs
-        rect(img, 8, 11, 8, 7, {228, 222, 206});
-        rect(img, 9, 13, 6, 1, {62, 56, 54});
-        rect(img, 9, 15, 6, 1, {62, 56, 54});
-        // Tattered crimson sash
-        rect(img, 8, 17, 8, 2, {146, 48, 56});
-        rect(img, 11, 19, 2, 2, {122, 38, 44});
-        // Legs & arms
-        rect(img, 8, 19, 3, 3, {208, 202, 186});
-        rect(img, 13, 19, 3, 3, {208, 202, 186});
-        rect(img, 5, 11, 3, 6, {214, 208, 192});
-        rect(img, 16, 11, 3, 6, {214, 208, 192});
-        // Rust dagger in right hand
-        rect(img, 19, 10, 2, 6, {182, 192, 208});
-        px(img, 20, 9, {224, 232, 244});
-        // Skull
-        rect(img, 7, 3, 10, 7, {244, 240, 226});
-        rect(img, 8, 2, 8, 2, {254, 250, 242});
-        rect(img, 9, 9, 6, 2, {218, 212, 196});
-        // Eye sockets + ember glow
-        rect(img, 8, 6, 3, 2, {20, 16, 22});
-        rect(img, 13, 6, 3, 2, {20, 16, 22});
-        px(img, 9, 6, {255, 86, 62});
-        px(img, 14, 6, {255, 86, 62});
+        // Tall Crypt Guard Skeleton (28x32) with tattered cloak, shield & notched blade!
+        sf::Image img({28, 32}, sf::Color::Transparent);
+        // Tattered dark-crimson crypt cape behind ribs
+        rect(img, 6, 11, 16, 14, {56, 24, 32});
+        rect(img, 5, 18, 18, 8, {44, 18, 26});
+        // Skull + weathered iron helm rim
+        rect(img, 9, 2, 10, 8, {236, 228, 210});
+        rect(img, 8, 2, 12, 3, {86, 92, 108}); // steel brow band
+        rect(img, 9, 2, 10, 1, {168, 178, 198});
+        rect(img, 10, 9, 8, 3, {212, 204, 186}); // jaw & teeth
+        px(img, 11, 10, {48, 42, 42}); px(img, 13, 10, {48, 42, 42}); px(img, 15, 10, {48, 42, 42});
+        // Deep sockets + fierce crimson soulfire
+        rect(img, 10, 6, 3, 2, {16, 12, 18});
+        rect(img, 15, 6, 3, 2, {16, 12, 18});
+        px(img, 11, 6, {255, 72, 52}); px(img, 16, 6, {255, 72, 52});
+        px(img, 12, 6, {255, 224, 148}); px(img, 17, 6, {255, 224, 148});
+        // Ribcage, sternum & spine
+        rect(img, 10, 12, 8, 8, {224, 216, 198});
+        rect(img, 11, 14, 6, 1, {48, 42, 44});
+        rect(img, 11, 16, 6, 1, {48, 42, 44});
+        rect(img, 13, 12, 2, 8, {186, 178, 160});
+        // Tattered sash & legs
+        rect(img, 10, 20, 8, 2, {158, 44, 52});
+        rect(img, 10, 22, 3, 8, {206, 198, 182});
+        rect(img, 15, 22, 3, 8, {206, 198, 182});
+        rect(img, 10, 28, 3, 3, {62, 52, 48});
+        rect(img, 15, 28, 3, 3, {62, 52, 48});
+        // Left rusty round shield with iron boss
+        rect(img, 3, 13, 5, 9, {86, 72, 64});
+        rect(img, 4, 14, 3, 7, {124, 106, 94});
+        px(img, 5, 17, {206, 182, 112});
+        // Right arm & notched broadsword
+        rect(img, 18, 13, 3, 6, {212, 204, 186});
+        rect(img, 21, 5, 2, 14, {178, 192, 214});
+        rect(img, 21, 5, 1, 12, {236, 244, 255});
+        rect(img, 19, 17, 6, 2, {186, 152, 72});
         outline(img);
         upload(skeletonTex, img);
     }
 
     void buildImp() {
-        sf::Image img({22, 22}, sf::Color::Transparent);
-        // Bat wings
-        rect(img, 1, 6, 5, 7, {118, 26, 58});
-        rect(img, 2, 7, 3, 4, {162, 42, 76});
-        rect(img, 16, 6, 5, 7, {118, 26, 58});
-        rect(img, 17, 7, 3, 4, {162, 42, 76});
-        // Curved horns
-        rect(img, 6, 2, 2, 4, {240, 202, 132});
-        rect(img, 14, 2, 2, 4, {240, 202, 132});
-        // Body
-        rect(img, 6, 6, 10, 11, {218, 66, 44});
-        rect(img, 7, 5, 8, 2, {248, 112, 64});
-        rect(img, 8, 12, 6, 4, {255, 178, 76});
-        // Glowing eyes
-        rect(img, 8, 8, 2, 2, {255, 246, 118});
-        rect(img, 12, 8, 2, 2, {255, 246, 118});
-        // Feet
-        rect(img, 7, 17, 3, 2, {132, 32, 28});
-        rect(img, 12, 17, 3, 2, {132, 32, 28});
+        // Winged Gargoyle Imp (26x28) with jagged veined wings, curved horns & magma runes!
+        sf::Image img({26, 28}, sf::Color::Transparent);
+        // Jagged bat wings with crimson membrane
+        rect(img, 1, 4, 6, 10, {96, 20, 46});
+        rect(img, 2, 5, 4, 7, {158, 38, 72});
+        px(img, 1, 3, {188, 62, 86}); px(img, 3, 6, {222, 92, 112});
+        rect(img, 19, 4, 6, 10, {96, 20, 46});
+        rect(img, 20, 5, 4, 7, {158, 38, 72});
+        px(img, 24, 3, {188, 62, 86}); px(img, 22, 6, {222, 92, 112});
+        // Ribbed curved obsidian-ivory horns
+        rect(img, 7, 1, 2, 5, {242, 206, 138}); px(img, 6, 2, {196, 154, 92});
+        rect(img, 17, 1, 2, 5, {242, 206, 138}); px(img, 19, 2, {196, 154, 92});
+        // Sculpted crimson body & blazing chest core
+        rect(img, 8, 6, 10, 14, {198, 52, 38});
+        rect(img, 9, 5, 8, 2, {244, 98, 58});
+        rect(img, 10, 13, 6, 5, {255, 168, 58});
+        rect(img, 11, 14, 4, 3, {255, 232, 118});
+        // Slanted blazing yellow eyes & grinning fangs
+        rect(img, 9, 8, 3, 2, {255, 248, 96});
+        rect(img, 14, 8, 3, 2, {255, 248, 96});
+        px(img, 10, 11, {255, 244, 228}); px(img, 15, 11, {255, 244, 228});
+        // Barbed tail curving right
+        rect(img, 17, 19, 5, 2, {148, 34, 34});
+        px(img, 22, 18, {255, 118, 52});
+        // Claws & hoofed feet
+        rect(img, 8, 20, 4, 5, {124, 28, 28});
+        rect(img, 14, 20, 4, 5, {124, 28, 28});
+        rect(img, 7, 24, 5, 2, {48, 20, 22});
+        rect(img, 14, 24, 5, 2, {48, 20, 22});
         outline(img);
         upload(impTex, img);
     }
 
     void buildBrute() {
-        sf::Image img({30, 30}, sf::Color::Transparent);
-        rect(img, 5, 10, 20, 14, {84, 72, 96});
-        rect(img, 3, 11, 5, 10, {128, 104, 142});
-        rect(img, 22, 11, 5, 10, {128, 104, 142});
-        rect(img, 4, 11, 3, 2, {196, 152, 78});
-        rect(img, 23, 11, 3, 2, {196, 152, 78});
-        // Chest emblem
-        rect(img, 8, 12, 14, 3, {182, 134, 68});
-        rect(img, 11, 15, 8, 5, {58, 48, 68});
-        rect(img, 14, 16, 2, 3, {255, 92, 54});
-        // Horned helm
-        rect(img, 9, 4, 12, 7, {104, 88, 118});
-        rect(img, 6, 2, 3, 5, {228, 206, 168});
-        rect(img, 21, 2, 3, 5, {228, 206, 168});
-        rect(img, 11, 7, 3, 2, {255, 96, 52});
-        rect(img, 16, 7, 3, 2, {255, 96, 52});
-        px(img, 12, 7, {255, 226, 142});
-        px(img, 17, 7, {255, 226, 142});
-        rect(img, 8, 24, 5, 4, {56, 48, 64});
-        rect(img, 17, 24, 5, 4, {56, 48, 64});
+        // Dread Knight Brute (34x36) with spiked pauldrons, cracked ember plate & battleaxe!
+        sf::Image img({34, 36}, sf::Color::Transparent);
+        // Giant steel battleaxe held on right
+        rect(img, 29, 4, 2, 24, {92, 62, 42});
+        rect(img, 26, 5, 6, 8, {146, 158, 178});
+        rect(img, 25, 6, 2, 6, {232, 242, 255});
+        px(img, 28, 9, {255, 92, 52});
+        // Massive horned greathelm
+        rect(img, 10, 4, 14, 9, {86, 76, 104});
+        rect(img, 11, 3, 12, 2, {158, 146, 182});
+        rect(img, 6, 1, 4, 6, {234, 212, 172});
+        rect(img, 24, 1, 4, 6, {234, 212, 172});
+        // Glowing visor slit
+        rect(img, 12, 8, 10, 2, {20, 14, 24});
+        rect(img, 13, 8, 3, 2, {255, 96, 48});
+        rect(img, 18, 8, 3, 2, {255, 96, 48});
+        px(img, 14, 8, {255, 236, 168}); px(img, 19, 8, {255, 236, 168});
+        // Spiked shoulder pauldrons
+        rect(img, 3, 12, 7, 10, {108, 92, 128});
+        rect(img, 4, 12, 5, 2, {218, 172, 82});
+        px(img, 3, 10, {228, 236, 248});
+        rect(img, 24, 12, 7, 10, {108, 92, 128});
+        rect(img, 25, 12, 5, 2, {218, 172, 82});
+        px(img, 30, 10, {228, 236, 248});
+        // Cracked heavy cuirass + glowing magma core + crimson tabard
+        rect(img, 8, 12, 18, 15, {68, 58, 82});
+        rect(img, 10, 13, 14, 4, {188, 142, 72});
+        rect(img, 13, 17, 8, 6, {44, 34, 54});
+        rect(img, 16, 17, 2, 5, {255, 96, 42});
+        rect(img, 14, 23, 6, 8, {126, 28, 42}); // crimson tabard
+        // Armored greaves & heavy boots
+        rect(img, 9, 27, 6, 7, {56, 48, 66});
+        rect(img, 19, 27, 6, 7, {56, 48, 66});
+        rect(img, 8, 32, 7, 3, {36, 30, 42});
+        rect(img, 19, 32, 7, 3, {36, 30, 42});
         outline(img);
         upload(bruteTex, img);
     }
 
     void buildWarden() {
-        sf::Image img({40, 40}, sf::Color::Transparent);
-        rect(img, 6, 12, 28, 20, {72, 22, 42});
-        rect(img, 10, 14, 20, 16, {132, 38, 58});
-        rect(img, 8, 12, 24, 4, {236, 178, 62});
-        // Ornate gold shoulders
-        rect(img, 3, 13, 7, 10, {206, 154, 52});
-        rect(img, 4, 14, 5, 2, {255, 224, 112});
-        rect(img, 30, 13, 7, 10, {206, 154, 52});
-        rect(img, 31, 14, 5, 2, {255, 224, 112});
-        // Blazing ember core
-        rect(img, 15, 18, 10, 8, {255, 96, 32});
-        rect(img, 17, 20, 6, 4, {255, 228, 112});
-        // Crowned skull helm
-        rect(img, 12, 5, 16, 9, {242, 232, 214});
-        rect(img, 11, 2, 3, 4, {255, 198, 56});
-        rect(img, 18, 1, 4, 5, {255, 232, 92});
-        rect(img, 26, 2, 3, 4, {255, 198, 56});
-        rect(img, 14, 9, 4, 3, {255, 62, 28});
-        rect(img, 22, 9, 4, 3, {255, 62, 28});
-        rect(img, 15, 10, 2, 1, {255, 248, 186});
-        rect(img, 23, 10, 2, 1, {255, 248, 186});
-        rect(img, 11, 32, 6, 5, {66, 52, 64});
-        rect(img, 23, 32, 6, 5, {66, 52, 64});
+        // Towering Manor Lord Boss (44x46) — royal cape, triple crown, magma chest & greatsword!
+        sf::Image img({44, 46}, sf::Color::Transparent);
+        // Flowing royal crimson-obsidian cape
+        rect(img, 4, 14, 36, 26, {56, 14, 32});
+        rect(img, 6, 16, 32, 24, {88, 22, 42});
+        // Runic greatsword held vertically on right
+        rect(img, 38, 4, 3, 28, {158, 168, 196});
+        rect(img, 39, 5, 1, 24, {255, 192, 92});
+        rect(img, 35, 29, 9, 2, {236, 182, 64});
+        // Ornate gilded triple-spired crown
+        rect(img, 13, 4, 18, 4, {218, 168, 52});
+        rect(img, 12, 1, 3, 5, {255, 206, 68});
+        rect(img, 20, 0, 4, 6, {255, 236, 108});
+        rect(img, 29, 1, 3, 5, {255, 206, 68});
+        px(img, 22, 2, {255, 68, 58}); // crown ruby
+        // Bone-white crowned skull visage
+        rect(img, 14, 7, 16, 10, {242, 232, 212});
+        rect(img, 16, 11, 4, 3, {255, 58, 28});
+        rect(img, 24, 11, 4, 3, {255, 58, 28});
+        rect(img, 17, 12, 2, 1, {255, 248, 192});
+        rect(img, 25, 12, 2, 1, {255, 248, 192});
+        // Layered royal gold pauldrons
+        rect(img, 3, 15, 9, 11, {196, 142, 48});
+        rect(img, 4, 16, 7, 2, {255, 228, 118});
+        rect(img, 32, 15, 9, 11, {196, 142, 48});
+        rect(img, 33, 16, 7, 2, {255, 228, 118});
+        // Obsidian breastplate + blazing magma rib-cage core
+        rect(img, 10, 15, 24, 21, {54, 20, 38});
+        rect(img, 10, 15, 24, 4, {236, 178, 62});
+        rect(img, 15, 20, 14, 10, {255, 86, 28});
+        rect(img, 17, 22, 10, 6, {255, 228, 112});
+        rect(img, 15, 23, 14, 1, {54, 20, 38}); // rib bars
+        rect(img, 15, 26, 14, 1, {54, 20, 38});
+        // Armored legs & greaves
+        rect(img, 12, 36, 7, 7, {66, 48, 62});
+        rect(img, 25, 36, 7, 7, {66, 48, 62});
+        rect(img, 11, 41, 9, 3, {214, 164, 58});
+        rect(img, 24, 41, 9, 3, {214, 164, 58});
         outline(img);
         upload(wardenTex, img);
     }
@@ -730,105 +852,243 @@ private:
             rect(img, 5, 8, 8, 1, {182, 176, 158});
             upload(bonesTex, img);
         }
-        // 4 Distinct Gun Designs (gunTexSet[0..3] + gunTex alias for [0])
-        // [0] Silenced .38 — compact tactical frame + long matte suppressor + cyan night sight
-        {
-            sf::Image img({24, 12}, sf::Color::Transparent);
-            rect(img, 2, 6, 4, 5, {78, 52, 36});
-            rect(img, 3, 6, 2, 4, {108, 76, 52});
-            rect(img, 2, 3, 10, 4, {68, 74, 88});
-            rect(img, 3, 2, 9, 2, {128, 138, 158});
-            rect(img, 12, 3, 10, 3, {42, 46, 56});
-            rect(img, 12, 3, 10, 1, {98, 108, 124});
-            px(img, 21, 4, {82, 248, 192});
+        // 4 Distinct Bow Designs (gunTexSet[0..3] + gunTex alias for [0])
+        auto buildBowTex = [&](int w, int h, sf::Color woodMain, sf::Color woodHi, sf::Color tipCol, sf::Color accentCol, bool recurve, bool ornate) {
+            sf::Image img({static_cast<unsigned>(w), static_cast<unsigned>(h)}, sf::Color::Transparent);
+            const int cy = h / 2;
+            // Bowstring (vertical cord along x=3..4)
+            for (int y = 2; y < h - 2; ++y) {
+                px(img, 3, y, {228, 226, 216, 220});
+            }
+            // Curved limbs sweeping forward from x=3 -> x=w-6
+            for (int i = 0; i <= cy - 2; ++i) {
+                const float t = static_cast<float>(i) / static_cast<float>(std::max(1, cy - 2));
+                const int curve = static_cast<int>(std::cos(t * PI * 0.5f) * (w - 9));
+                int lx = 4 + curve;
+                if (recurve && t > 0.72f) lx += static_cast<int>((t - 0.72f) * 14.f);
+                const int yu = cy - i;
+                const int yd = cy + i;
+                rect(img, lx - 1, yu, 3, 1, woodMain);
+                px(img, lx + 1, yu, woodHi);
+                rect(img, lx - 1, yd, 3, 1, woodMain);
+                px(img, lx + 1, yd, woodHi);
+                if (ornate && (i == cy - 6 || i == cy - 5)) {
+                    px(img, lx, yu, accentCol);
+                    px(img, lx, yd, accentCol);
+                }
+            }
+            // Leather riser grip at center
+            rect(img, w - 7, cy - 3, 4, 7, {86, 54, 34});
+            rect(img, w - 6, cy - 2, 2, 5, accentCol);
+            // Glowing limb tips
+            rect(img, 2, 1, 3, 2, tipCol);
+            rect(img, 2, h - 3, 3, 2, tipCol);
             outline(img);
+            return img;
+        };
+        // [0] Hunter's Shortbow (warm oak + ivory tips)
+        {
+            const sf::Image img = buildBowTex(18, 28, {126, 82, 46}, {178, 128, 76}, {246, 224, 152}, {152, 112, 68}, false, false);
             upload(gunTex, img);
             upload(gunTexSet[0], img);
         }
-        // [1] Dart Rifle — wooden stock, sleek teal pneumatic barrel, optical top scope with glint
+        // [1] Ashwood Longbow (pale ash + glowing teal broadhead runes)
         {
-            sf::Image img({28, 12}, sf::Color::Transparent);
-            // Stock
-            rect(img, 1, 5, 6, 4, {92, 62, 40});
-            rect(img, 2, 5, 4, 1, {128, 92, 60});
-            // Receiver & long precision barrel
-            rect(img, 7, 4, 9, 4, {56, 76, 86});
-            rect(img, 16, 5, 11, 2, {108, 196, 192});
-            rect(img, 16, 4, 11, 1, {188, 246, 242});
-            // Scope + blue lens glint
-            rect(img, 9, 1, 8, 2, {34, 40, 48});
-            px(img, 16, 1, {92, 248, 224});
-            // Muzzle stabilizer
-            rect(img, 26, 4, 1, 4, {68, 86, 92});
-            outline(img);
+            const sf::Image img = buildBowTex(20, 34, {92, 124, 122}, {162, 232, 222}, {92, 248, 224}, {118, 242, 224}, false, true);
             upload(gunTexSet[1], img);
         }
-        // [2] Coach Shotgun — heavy twin-tube dark barrel, ribbed mahogany pump, brass shell port
+        // [2] Obsidian Recurve (dark forged recurve + violet void energy)
         {
-            sf::Image img({26, 12}, sf::Color::Transparent);
-            // Thick flared stock
-            rect(img, 1, 5, 6, 5, {104, 58, 34});
-            rect(img, 2, 5, 4, 2, {138, 82, 48});
-            // Steel receiver + brass breech
-            rect(img, 7, 3, 6, 5, {78, 76, 82});
-            rect(img, 9, 4, 3, 2, {224, 178, 76});
-            // Heavy barrel + ribbed wood pump
-            rect(img, 13, 3, 12, 2, {56, 58, 66});
-            rect(img, 13, 3, 12, 1, {134, 138, 148});
-            rect(img, 13, 6, 8, 2, {118, 68, 36});
-            px(img, 15, 6, {74, 42, 22}); px(img, 17, 6, {74, 42, 22}); px(img, 19, 6, {74, 42, 22});
-            // Wide orange muzzle glint
-            px(img, 24, 4, {255, 164, 82});
-            outline(img);
+            const sf::Image img = buildBowTex(20, 30, {48, 42, 68}, {122, 92, 178}, {204, 124, 255}, {188, 112, 255}, true, true);
             upload(gunTexSet[2], img);
         }
-        // [3] Phantom SMG — boxy matte receiver, extended curved mag, collapsible stock, reflex sight
+        // [3] Sunfire Warbow (gilded bronze recurve + blazing ember tips)
         {
-            sf::Image img({24, 14}, sf::Color::Transparent);
-            // Collapsible wire stock
-            rect(img, 1, 4, 4, 1, {86, 92, 108});
-            rect(img, 1, 7, 4, 1, {86, 92, 108});
-            rect(img, 1, 4, 1, 5, {118, 124, 142});
-            // Boxy receiver
-            rect(img, 5, 4, 11, 4, {46, 56, 78});
-            rect(img, 6, 3, 9, 2, {108, 134, 178});
-            // Reflex dot sight
-            rect(img, 8, 1, 3, 2, {32, 36, 48});
-            px(img, 10, 1, {168, 224, 255});
-            // Extended mag + grip
-            rect(img, 6, 8, 3, 4, {64, 68, 82});
-            rect(img, 11, 8, 3, 5, {38, 42, 54});
-            rect(img, 12, 9, 1, 3, {168, 214, 255});
-            // Shrouded barrel
-            rect(img, 16, 4, 7, 3, {36, 40, 52});
-            px(img, 18, 5, {92, 112, 142}); px(img, 20, 5, {92, 112, 142});
-            px(img, 22, 5, {168, 224, 255});
-            outline(img);
+            const sf::Image img = buildBowTex(22, 34, {138, 66, 36}, {246, 158, 62}, {255, 220, 92}, {255, 118, 42}, true, true);
             upload(gunTexSet[3], img);
         }
-        // Combat Knife (knifeTex)
-        {
-            sf::Image img({20, 8}, sf::Color::Transparent);
-            rect(img, 1, 3, 5, 2, {72, 48, 36});
-            rect(img, 6, 2, 2, 4, {196, 168, 86});
-            rect(img, 8, 3, 9, 2, {208, 224, 242});
-            rect(img, 8, 2, 8, 1, {246, 250, 255});
-            px(img, 17, 3, {255, 255, 255});
+
+        // 5 Distinct Collectible/Purchasable Swords (swordTexSet[0..4] + knifeTex alias)
+        auto buildSwordTex = [&](sf::Color bladeDark, sf::Color bladeMid, sf::Color bladeHi, sf::Color guardCol, sf::Color runeCol, bool serrated) {
+            sf::Image img({30, 12}, sf::Color::Transparent);
+            // Pommel & leather hilt
+            rect(img, 1, 5, 2, 2, guardCol);
+            rect(img, 3, 5, 5, 2, {76, 48, 32});
+            px(img, 4, 5, {108, 72, 46}); px(img, 6, 6, {108, 72, 46});
+            // Ornate crossguard
+            rect(img, 8, 2, 2, 8, guardCol);
+            rect(img, 9, 4, 2, 4, runeCol);
+            // Forged tapered blade
+            rect(img, 10, 4, 14, 4, bladeDark);
+            rect(img, 10, 4, 15, 3, bladeMid);
+            rect(img, 10, 4, 16, 1, bladeHi);
+            // Glowing elemental rune spine
+            rect(img, 12, 5, 10, 1, runeCol);
+            // Sharp triangular point
+            rect(img, 24, 4, 3, 3, bladeMid);
+            rect(img, 27, 5, 2, 1, bladeHi);
+            if (serrated) {
+                px(img, 14, 3, runeCol); px(img, 18, 3, runeCol); px(img, 22, 3, runeCol);
+                px(img, 16, 8, bladeHi); px(img, 20, 8, bladeHi);
+            }
             outline(img);
+            return img;
+        };
+        { // [0] Iron Blade (Starter)
+            const sf::Image img = buildSwordTex({112, 126, 148}, {178, 198, 222}, {244, 250, 255}, {204, 174, 92}, {152, 188, 214}, false);
             upload(knifeTex, img);
+            upload(swordTexSet[0], img);
         }
-        // Brass Bullet Ammo Pickup
+        { // [1] Emberbrand (Fire Sword)
+            const sf::Image img = buildSwordTex({148, 48, 28}, {238, 108, 36}, {255, 232, 132}, {214, 158, 62}, {255, 196, 68}, true);
+            upload(swordTexSet[1], img);
+        }
+        { // [2] Frostfang (Ice Sword)
+            const sf::Image img = buildSwordTex({52, 122, 168}, {116, 214, 255}, {232, 252, 255}, {156, 206, 236}, {178, 250, 255}, true);
+            upload(swordTexSet[2], img);
+        }
+        { // [3] Stormreaver (Lightning Magic Sword)
+            const sf::Image img = buildSwordTex({68, 56, 142}, {158, 126, 255}, {242, 232, 255}, {212, 188, 112}, {118, 238, 255}, true);
+            upload(swordTexSet[3], img);
+        }
+        { // [4] Voidbane (Shadow Magic Sword)
+            const sf::Image img = buildSwordTex({52, 16, 66}, {162, 42, 126}, {255, 128, 214}, {118, 92, 138}, {255, 72, 164}, true);
+            upload(swordTexSet[4], img);
+        }
+        // Feathered Arrow Quiver Bundle Pickup
         {
             sf::Image img({16, 16}, sf::Color::Transparent);
-            rect(img, 3, 11, 10, 2, {158, 124, 48});
-            rect(img, 4, 6, 3, 6, {218, 178, 68});
-            rect(img, 9, 5, 3, 7, {218, 178, 68});
-            rect(img, 4, 4, 3, 2, {236, 198, 112});
-            rect(img, 9, 3, 3, 2, {236, 198, 112});
-            px(img, 5, 3, {255, 242, 196});
-            px(img, 10, 2, {255, 242, 196});
+            // Diagonal wooden arrow shafts
+            for (int i = 0; i < 9; ++i) {
+                px(img, 3 + i, 12 - i, {168, 122, 72});
+                px(img, 5 + i, 13 - i, {138, 96, 56});
+            }
+            // Bright steel arrowheads
+            rect(img, 11, 2, 3, 2, {236, 244, 255});
+            rect(img, 13, 3, 2, 2, {214, 224, 238});
+            // Colorful fletching feathers
+            rect(img, 2, 11, 3, 3, {255, 214, 92});
+            rect(img, 4, 12, 3, 2, {92, 248, 224});
             outline(img);
             upload(ammoTex, img);
+        }
+        // Unlit Armor Knight Statue (ASCII-inspired medieval plate sentinel on stone plinth)
+        {
+            sf::Image img({24, 34}, sf::Color::Transparent);
+            // Stone plinth
+            rect(img, 3, 28, 18, 5, {72, 72, 82});
+            rect(img, 4, 27, 16, 2, {118, 118, 132});
+            // Greaves / legs
+            rect(img, 7, 20, 4, 8, {86, 92, 106});
+            rect(img, 13, 20, 4, 8, {86, 92, 106});
+            px(img, 8, 21, {146, 156, 174}); px(img, 14, 21, {146, 156, 174});
+            // Cuirass + tabard + belt
+            rect(img, 6, 12, 12, 9, {98, 106, 122});
+            rect(img, 10, 14, 4, 10, {118, 38, 46});
+            rect(img, 6, 18, 12, 2, {68, 52, 38});
+            px(img, 11, 18, {214, 174, 82});
+            // Pauldrons
+            rect(img, 3, 11, 5, 5, {118, 128, 146});
+            rect(img, 16, 11, 5, 5, {118, 128, 146});
+            rect(img, 4, 11, 3, 1, {178, 188, 208});
+            rect(img, 17, 11, 3, 1, {178, 188, 208});
+            // Greathelm + visor slit + crest plume
+            rect(img, 8, 4, 8, 8, {108, 116, 134});
+            rect(img, 9, 3, 6, 2, {164, 174, 196});
+            rect(img, 9, 7, 6, 2, {22, 20, 28}); // dark unlit visor (animated eyes drawn live!)
+            rect(img, 11, 1, 2, 3, {142, 42, 52}); // crest plume
+            // Planted broadsword in front
+            rect(img, 19, 14, 2, 14, {176, 188, 206});
+            rect(img, 17, 14, 6, 2, {196, 164, 78});
+            outline(img);
+            upload(knightStatueTex, img);
+        }
+        // Tall Library Bookshelf
+        {
+            sf::Image img({28, 32}, sf::Color::Transparent);
+            rect(img, 2, 2, 24, 28, {78, 48, 30});
+            rect(img, 4, 4, 20, 6, {34, 22, 18});
+            rect(img, 4, 12, 20, 6, {34, 22, 18});
+            rect(img, 4, 20, 20, 6, {34, 22, 18});
+            const sf::Color cols[] = {{156, 48, 52}, {52, 108, 128}, {178, 142, 62}, {92, 68, 132}, {78, 124, 72}};
+            for (int row = 0; row < 3; ++row) {
+                for (int b = 0; b < 6; ++b) {
+                    const int bx = 5 + b * 3;
+                    const int by = 5 + row * 8;
+                    if (row == 1 && b == 4) continue; // gap!
+                    rect(img, bx, by, 2, 5, cols[(row * 2 + b) % 5]);
+                    px(img, bx, by + 1, {236, 214, 162});
+                }
+            }
+            outline(img);
+            upload(bookshelfTex, img);
+        }
+        // Oak Dining / Study Table with Candle Stub
+        {
+            sf::Image img({32, 20}, sf::Color::Transparent);
+            rect(img, 2, 12, 4, 7, {62, 38, 22});
+            rect(img, 26, 12, 4, 7, {62, 38, 22});
+            rect(img, 1, 4, 30, 9, {98, 64, 38});
+            rect(img, 2, 5, 28, 7, {124, 82, 48});
+            rect(img, 11, 5, 10, 8, {128, 36, 46}); // crimson runner
+            rect(img, 12, 11, 8, 2, {196, 158, 72}); // gold trim
+            // Brass candle stub (animated flame stamped live!)
+            rect(img, 15, 2, 2, 4, {242, 232, 206});
+            rect(img, 14, 5, 4, 1, {196, 158, 72});
+            outline(img);
+            upload(tableTex, img);
+        }
+        // Swaying Velvet Heraldic Banner
+        {
+            sf::Image img({16, 28}, sf::Color::Transparent);
+            rect(img, 1, 2, 14, 2, {196, 158, 72});
+            rect(img, 3, 4, 10, 18, {124, 32, 44});
+            rect(img, 4, 5, 8, 16, {154, 42, 54});
+            rect(img, 7, 8, 2, 8, {224, 186, 86});
+            rect(img, 5, 10, 6, 2, {224, 186, 86});
+            rect(img, 3, 22, 4, 4, {124, 32, 44});
+            rect(img, 9, 22, 4, 4, {124, 32, 44});
+            outline(img);
+            upload(bannerTex, img);
+        }
+        // Crypt Stone Sarcophagus
+        {
+            sf::Image img({30, 18}, sf::Color::Transparent);
+            rect(img, 2, 5, 26, 11, {68, 70, 80});
+            rect(img, 3, 3, 24, 8, {104, 108, 120});
+            rect(img, 5, 4, 20, 4, {136, 140, 154});
+            rect(img, 14, 4, 2, 7, {72, 78, 92});
+            rect(img, 11, 6, 8, 2, {72, 78, 92});
+            px(img, 15, 6, {118, 242, 224});
+            outline(img);
+            upload(sarcophagusTex, img);
+        }
+        // Victorian Grandfather Clock (swinging brass pendulum rendered live!)
+        {
+            sf::Image img({18, 32}, sf::Color::Transparent);
+            rect(img, 3, 3, 12, 27, {82, 48, 28});
+            rect(img, 2, 2, 14, 3, {116, 72, 42});
+            rect(img, 2, 28, 14, 3, {116, 72, 42});
+            // Clock dial
+            rect(img, 5, 6, 8, 7, {238, 226, 198});
+            rect(img, 4, 7, 1, 5, {196, 158, 72});
+            rect(img, 13, 7, 1, 5, {196, 158, 72});
+            px(img, 9, 9, {28, 24, 32}); px(img, 9, 8, {28, 24, 32}); px(img, 10, 9, {28, 24, 32});
+            // Dark pendulum glass window
+            rect(img, 6, 15, 6, 12, {22, 18, 28});
+            outline(img);
+            upload(clockTex, img);
+        }
+        // Manor Lore Journal Scroll
+        {
+            sf::Image img({16, 16}, sf::Color::Transparent);
+            rect(img, 3, 3, 10, 11, {238, 220, 174});
+            rect(img, 4, 5, 8, 1, {96, 74, 52});
+            rect(img, 4, 7, 7, 1, {96, 74, 52});
+            rect(img, 4, 9, 8, 1, {96, 74, 52});
+            rect(img, 9, 11, 3, 3, {178, 38, 46}); // wax seal
+            outline(img);
+            upload(loreNoteTex, img);
         }
     }
 

@@ -3,6 +3,7 @@
 #include "Types.hpp"
 #include <SFML/Graphics.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -75,6 +76,36 @@ struct FloorProp {
     std::uint8_t kind = 0; // 0 = skull, 1 = bones
 };
 
+enum class FurnitureKind : std::uint8_t {
+    KnightStatue,
+    Bookshelf,
+    Table,
+    Banner,
+    Sarcophagus,
+    GrandClock
+};
+
+struct Furniture {
+    FurnitureKind kind = FurnitureKind::KnightStatue;
+    sf::Vector2f pos{};
+    float phase = 0.f;
+    bool awakened = false;
+    bool canAwaken = false;
+    float awakenGlow = 0.f;
+};
+
+struct LoreNote {
+    sf::Vector2f pos{};
+    int chapter = 0; // 0..3
+    bool read = false;
+};
+
+struct SwordPickup {
+    sf::Vector2f pos{};
+    std::uint8_t swordId = 1; // 1..4 (elemental/magic swords found on floor)
+    bool collected = false;
+};
+
 struct FloorDecal {
     sf::Vector2f pos;
     float radius = 8.f;
@@ -118,6 +149,9 @@ public:
     std::vector<HidingCloset> closets;
     std::vector<AlarmPanel> alarms;
     std::vector<FloorProp> props;
+    std::vector<Furniture> furniture;
+    std::vector<LoreNote> loreNotes;
+    std::vector<SwordPickup> swordPickups;
     std::vector<FloorDecal> decals;
     std::vector<DeadBody> corpses;
     std::vector<EnemySpawn> enemySpawns;
@@ -141,6 +175,9 @@ public:
         closets.clear();
         alarms.clear();
         props.clear();
+        furniture.clear();
+        loreNotes.clear();
+        swordPickups.clear();
         decals.clear();
         corpses.clear();
         enemySpawns.clear();
@@ -165,6 +202,7 @@ public:
         }
 
         buildWallsAndDecor(rng);
+        buildFurnitureAndStory(rng);
         setTile(stairsTile.x, stairsTile.y, TileType::StairsLocked);
         stairsWorld = tileCenter(stairsTile.x, stairsTile.y);
         playerSpawn = rooms.front().centerWorld();
@@ -229,6 +267,74 @@ public:
             }
         }
         return -1;
+    }
+
+        // Returns next unit direction around walls/pillars using zero-allocation Grid BFS!
+    sf::Vector2f findPathStep(const sf::Vector2f& from, const sf::Vector2f& to) const {
+        const int sx = std::clamp(static_cast<int>(from.x) / TILE_SIZE, 0, MAP_W - 1);
+        const int sy = std::clamp(static_cast<int>(from.y) / TILE_SIZE, 0, MAP_H - 1);
+        const int gx = std::clamp(static_cast<int>(to.x) / TILE_SIZE, 0, MAP_W - 1);
+        const int gy = std::clamp(static_cast<int>(to.y) / TILE_SIZE, 0, MAP_H - 1);
+        if (sx == gx && sy == gy) return normalize(to - from);
+
+        const int start = sy * MAP_W + sx;
+        const int goal = gy * MAP_W + gx;
+        std::array<int, MAP_W * MAP_H> parent{};
+        parent.fill(-1);
+        std::array<int, MAP_W * MAP_H> q{};
+        int qHead = 0, qTail = 0;
+        parent[static_cast<std::size_t>(start)] = start;
+        q[static_cast<std::size_t>(qTail++)] = start;
+
+        static constexpr int DX[4] = {1, -1, 0, 0};
+        static constexpr int DY[4] = {0, 0, 1, -1};
+        bool found = false;
+        while (qHead < qTail) {
+            const int cur = q[static_cast<std::size_t>(qHead++)];
+            if (cur == goal) { found = true; break; }
+            const int cx = cur % MAP_W;
+            const int cy = cur / MAP_W;
+            for (int d = 0; d < 4; ++d) {
+                const int nx = cx + DX[d];
+                const int ny = cy + DY[d];
+                if (nx < 0 || ny < 0 || nx >= MAP_W || ny >= MAP_H) continue;
+                const int ni = ny * MAP_W + nx;
+                if (parent[static_cast<std::size_t>(ni)] != -1) continue;
+                if (ni != goal && isSolidTile(getTile(nx, ny))) continue;
+                parent[static_cast<std::size_t>(ni)] = cur;
+                q[static_cast<std::size_t>(qTail++)] = ni;
+            }
+        }
+        if (!found) return normalize(to - from);
+
+        // Backtrack from goal to the immediate next tile after start
+        int step = goal;
+        while (parent[static_cast<std::size_t>(step)] != start && parent[static_cast<std::size_t>(step)] != step) {
+            step = parent[static_cast<std::size_t>(step)];
+        }
+        const int tx = step % MAP_W;
+        const int ty = step / MAP_W;
+        return normalize(tileCenter(tx, ty) - from);
+    }
+
+    static const char* loreChapterTitle(int ch) {
+        static constexpr const char* TITLES[4] = {
+            "CHRONICLE I: PARLOR",
+            "CHRONICLE II: LIBRARY",
+            "CHRONICLE III: CELLAR",
+            "CHRONICLE IV: ATTIC"
+        };
+        return TITLES[static_cast<std::size_t>(std::clamp(ch, 0, 3))];
+    }
+
+    static const char* loreChapterText(int ch) {
+        static constexpr const char* TEXTS[4] = {
+            "The family stopped dining when the clock struck 13.",
+            "Do not pull the brass bells — the suits of armor hear.",
+            "We sealed the Lord below. His knights still keep watch.",
+            "Light betrays the living. Shadows remember our names."
+        };
+        return TEXTS[static_cast<std::size_t>(std::clamp(ch, 0, 3))];
     }
 
     // Finds a guaranteed walkable, same-side spot right beside `origin` so P1/P2 never spawn inside or across a wall.
@@ -628,6 +734,91 @@ private:
                     }
                 }
             }
+        }
+    }
+
+    void buildFurnitureAndStory(Rng& rng) {
+        const int theme = (floor - 1) % 4; // 0=Parlor, 1=Library, 2=Cellar, 3=Attic
+        auto isNearCritical = [&](const sf::Vector2f& p) {
+            if (distSq(p, playerSpawn) < 58.f * 58.f) return true;
+            if (distSq(p, stairsWorld) < 58.f * 58.f) return true;
+            for (const auto& ch : chests) if (distSq(p, ch.pos) < 42.f * 42.f) return true;
+            for (const auto& al : alarms) if (distSq(p, al.pos) < 42.f * 42.f) return true;
+            for (const auto& cl : closets) if (distSq(p, cl.pos) < 42.f * 42.f) return true;
+            return false;
+        };
+
+        int awakenBudget = isBossFloor ? 2 : std::min(2, 1 + (floor >= 2 ? 1 : 0));
+        for (std::size_t i = 0; i < rooms.size(); ++i) {
+            const Room& r = rooms[i];
+            if (r.w < 5 || r.h < 4) continue;
+
+            // Theme-matched hero furniture near top/north wall of room
+            const sf::Vector2f backLeft = tileCenter(r.x + 1, r.y);
+            const sf::Vector2f backRight = tileCenter(r.x + r.w - 2, r.y);
+            const sf::Vector2f midPos = tileCenter(r.cx(), r.y + r.h - 2);
+
+            if (!isNearCritical(backLeft)) {
+                const FurnitureKind fk = (theme == 1) ? FurnitureKind::Bookshelf
+                                       : (theme == 2) ? FurnitureKind::Sarcophagus
+                                       : (theme == 0) ? FurnitureKind::GrandClock
+                                                      : FurnitureKind::Bookshelf;
+                furniture.push_back({fk, backLeft, rng.rangeFloat(0.f, 6.28f), false, false, 0.f});
+            }
+            if (!isNearCritical(backRight)) {
+                const bool makeKnight = (i > 0) && (rng.chance(0.65f) || furniture.empty());
+                if (makeKnight) {
+                    const bool canAwaken = (awakenBudget > 0 && i != 0 && rng.chance(0.65f));
+                    if (canAwaken) --awakenBudget;
+                    furniture.push_back({FurnitureKind::KnightStatue, backRight, rng.rangeFloat(0.f, 6.28f), false, canAwaken, 0.f});
+                } else {
+                    furniture.push_back({FurnitureKind::Banner, backRight, rng.rangeFloat(0.f, 6.28f), false, false, 0.f});
+                }
+            }
+            if (i != 0 && r.w >= 6 && r.h >= 5 && !isNearCritical(midPos)) {
+                if (theme == 0 || theme == 1) {
+                    furniture.push_back({FurnitureKind::Table, midPos, rng.rangeFloat(0.f, 6.28f), false, false, 0.f});
+                } else if (theme == 2) {
+                    furniture.push_back({FurnitureKind::Sarcophagus, midPos, rng.rangeFloat(0.f, 6.28f), false, false, 0.f});
+                }
+            }
+            // Extra wall banner along top edge
+            if (r.w >= 7 && rng.chance(0.75f)) {
+                const sf::Vector2f bp = tileCenter(r.cx(), r.y);
+                if (!isNearCritical(bp)) {
+                    furniture.push_back({FurnitureKind::Banner, bp, rng.rangeFloat(0.f, 6.28f), false, false, 0.f});
+                }
+            }
+        }
+
+        // Guarantee at least 1 unlit Knight Statue on every floor!
+        bool hasKnight = false;
+        for (const auto& f : furniture) if (f.kind == FurnitureKind::KnightStatue) hasKnight = true;
+        if (!hasKnight && !rooms.empty()) {
+            const Room& r = rooms.back();
+            furniture.push_back({FurnitureKind::KnightStatue, tileCenter(r.x + 1, r.y + 1), 0.f, false, false, 0.f});
+        }
+
+        // 1 glowing Manor Chronicle Lore Note per floor in a side room
+        const std::size_t loreRoom = (rooms.size() >= 3) ? 1 : 0;
+        const Room& lr = rooms[loreRoom];
+        loreNotes.push_back({tileCenter(std::clamp(lr.x + 2, lr.x, lr.x + lr.w - 1),
+                                        std::clamp(lr.cy(), lr.y, lr.y + lr.h - 1)),
+                             theme, false});
+
+        // 1 Elemental/Magic Sword pedestal per floor in a side/treasure room!
+        if (!rooms.empty()) {
+            const std::size_t swRoom = (rooms.size() >= 4) ? 2 : (rooms.size() >= 2 ? 1 : 0);
+            const Room& sr = rooms[swRoom];
+            std::uint8_t sid = 1; // Emberbrand
+            if (floor == 1) sid = rng.chance(0.55f) ? 1 : 2;
+            else if (floor == 2) sid = rng.chance(0.5f) ? 2 : 3;
+            else if (floor == 3) sid = rng.chance(0.5f) ? 3 : 4;
+            else sid = static_cast<std::uint8_t>(1 + (rng.nextU32() % 4u));
+            sf::Vector2f sp = tileCenter(std::clamp(sr.x + sr.w - 2, sr.x, sr.x + sr.w - 1),
+                                         std::clamp(sr.cy(), sr.y, sr.y + sr.h - 1));
+            if (distSq(sp, playerSpawn) < 36.f * 36.f) sp.x += TILE_SIZE * 1.5f;
+            swordPickups.push_back({sp, sid, false});
         }
     }
 };

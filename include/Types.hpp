@@ -63,6 +63,49 @@ struct GunDef {
     sf::Color tracerColor{255, 224, 128};
     float reloadTime = 1.05f;
     int maxReserve = 18;
+    std::string arrowName = "Whisper Arrow";
+    std::uint8_t arrowClass = 0; // 0=Whisper, 1=Broadhead, 2=Split, 3=Blaze(ignite)
+};
+
+enum class SwordEffect : std::uint8_t {
+    None,
+    Fire,
+    Frost,
+    Lightning,
+    Shadow
+};
+
+struct SwordDef {
+    std::string name;
+    std::string desc;
+    int price = 0;
+    float dmgMult = 1.f;
+    float backstabMult = 4.5f;
+    float bossBackstabMult = 2.2f;
+    float reachBonus = 0.f;
+    SwordEffect effect = SwordEffect::None;
+    sf::Color arcColor{210, 228, 246};
+};
+
+// Persistent boss-stage checkpoint save (binary-safe text format, zero UB, RAII)
+struct SaveData {
+    static constexpr std::uint32_t MAGIC = 0x484D5356u; // "HMSV"
+    static constexpr std::uint32_t VERSION = 1u;
+    int savedFloor = 1;
+    int bestFloor = 1;
+    int gold = 0;
+    int maxHp = 90;
+    int attack = 22;
+    int level = 1;
+    int xp = 0;
+    int xpNext = 55;
+    int potions = 1;
+    int bombs = 2;
+    std::uint8_t bowMask = 1u;
+    int currentBow = 0;
+    std::uint8_t swordMask = 1u;
+    int currentSword = 0;
+    int arrowReserve[4]{12, 0, 0, 0};
 };
 
 enum class EnemyKind : std::uint8_t {

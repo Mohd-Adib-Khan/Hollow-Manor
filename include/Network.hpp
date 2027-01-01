@@ -78,6 +78,7 @@ struct NetProjState {
     std::uint8_t colorR = 255, colorG = 224, colorB = 128;
     float radius = 4.f;
     std::uint8_t fromPlayer = 0;
+    std::uint8_t arrowClass = 0; // 0=Whisper, 1=Broadhead, 2=Split, 3=Blaze
 };
 
 struct NetBombState {
@@ -101,6 +102,8 @@ struct NetPlayerState {
     std::uint8_t flags = 0; // bit0=sneak, bit1=carry, bit2=hasKey, bit3=muzzle, bit4=knife, bit5=facingLeft, bit6=reloading, bit7=downed
     std::uint8_t unlockedMask = 1; // bit0..3 = gunUnlocked[0..3]
     std::uint8_t carriedKind = 0;
+    std::uint8_t currentSword = 0;
+    std::uint8_t swordMask = 1; // bit0..4 = swordUnlocked[0..4]
 };
 
 struct NetSnapshot {
@@ -573,7 +576,7 @@ public:
         pkt << pn;
         for (std::size_t i = 0; i < pn; ++i) {
             const auto& p = s.projs[i];
-            pkt << p.x << p.y << p.vx << p.vy << p.colorR << p.colorG << p.colorB << p.radius << p.fromPlayer;
+            pkt << p.x << p.y << p.vx << p.vy << p.colorR << p.colorG << p.colorB << p.radius << p.fromPlayer << p.arrowClass;
         }
         const auto bn = static_cast<std::uint16_t>(std::min<std::size_t>(s.bombs.size(), 6));
         pkt << bn;
@@ -884,7 +887,7 @@ private:
             s.projs.resize(pn);
             for (std::size_t i = 0; i < pn; ++i) {
                 auto& p = s.projs[i];
-                pkt >> p.x >> p.y >> p.vx >> p.vy >> p.colorR >> p.colorG >> p.colorB >> p.radius >> p.fromPlayer;
+                pkt >> p.x >> p.y >> p.vx >> p.vy >> p.colorR >> p.colorG >> p.colorB >> p.radius >> p.fromPlayer >> p.arrowClass;
             }
             std::uint16_t bn = 0; pkt >> bn;
             s.bombs.resize(bn);
@@ -947,11 +950,13 @@ private:
 
     static void writePlayer(sf::Packet& pkt, const NetPlayerState& p) {
         pkt << p.x << p.y << p.aimX << p.aimY << p.hp << p.maxHp << p.gold << p.kills << p.xp << p.xpNext
-            << p.ammo << p.reserveAmmo << p.gun << p.bombs << p.potions << p.level << p.flags << p.unlockedMask << p.carriedKind;
+            << p.ammo << p.reserveAmmo << p.gun << p.bombs << p.potions << p.level << p.flags << p.unlockedMask
+            << p.carriedKind << p.currentSword << p.swordMask;
     }
     static void readPlayer(sf::Packet& pkt, NetPlayerState& p) {
         pkt >> p.x >> p.y >> p.aimX >> p.aimY >> p.hp >> p.maxHp >> p.gold >> p.kills >> p.xp >> p.xpNext
-            >> p.ammo >> p.reserveAmmo >> p.gun >> p.bombs >> p.potions >> p.level >> p.flags >> p.unlockedMask >> p.carriedKind;
+            >> p.ammo >> p.reserveAmmo >> p.gun >> p.bombs >> p.potions >> p.level >> p.flags >> p.unlockedMask
+            >> p.carriedKind >> p.currentSword >> p.swordMask;
     }
     static void writeBytes(sf::Packet& pkt, const std::vector<std::uint8_t>& v) {
         const auto n = static_cast<std::uint16_t>(std::min<std::size_t>(v.size(), 512));

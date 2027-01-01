@@ -58,11 +58,16 @@ struct Player {
     EnemyKind carriedKind = EnemyKind::Skeleton;
     bool carriedFacingLeft = false;
 
-    // Gun Armory (4 unlockable weapons with distinct range/noise/falloff/reload/designs!)
+    // Bow & Arrow Armory (4 unlockable bows with distinct arrow classes!)
     int currentGun = 0;
     std::array<bool, 4> gunUnlocked{true, false, false, false};
-    std::array<int, 4> gunAmmo{4, 0, 0, 0};
-    std::array<int, 4> gunReserve{12, 0, 0, 0};
+    std::array<int, 4> gunAmmo{6, 0, 0, 0};
+    std::array<int, 4> gunReserve{18, 0, 0, 0};
+
+    // Collectible & Purchasable Elemental/Magic Swords (5 blades!)
+    int currentSword = 0;
+    std::array<bool, 5> swordUnlocked{true, false, false, false, false};
+    bool holdingSword = false; // Toggle between Bow & Sword via Mouse Scroll Wheel or [V]
 
     int level = 1;
     int xp = 0;
@@ -137,6 +142,9 @@ struct Enemy {
     bool facingLeft = false;
     int bossPhase = 0;
     float bossSummonCd = 8.f;
+    float burnTimer = 0.f;
+    float burnTick = 0.f;
+    float chillTimer = 0.f;
 
     sf::FloatRect bounds() const {
         return {{pos.x - halfSize.x, pos.y - halfSize.y}, {halfSize.x * 2.f, halfSize.y * 2.f}};
@@ -154,6 +162,16 @@ struct Projectile {
     sf::Vector2f origin{};
     float optRange = 165.f;
     float maxRange = 280.f;
+    std::uint8_t arrowClass = 0; // 0=Whisper(3x stealth), 1=Broadhead(pierce 2), 2=Voidfang(chill volley), 3=Blaze(AOE+burn)
+    int pierceLeft = 0;
+};
+
+struct LightningBolt {
+    sf::Vector2f a{};
+    sf::Vector2f b{};
+    float life = 0.16f;
+    float maxLife = 0.16f;
+    sf::Color color{158, 224, 255};
 };
 
 struct SoundRipple {
@@ -265,7 +283,8 @@ public:
         lightMap_.setSmooth(true);
         rng_.state = static_cast<std::uint32_t>(std::random_device{}());
         if (rng_.state == 0u) rng_.state = 0x9e3779b9u;
-        startNewRun(true);
+        loadCheckpoint();
+        startNewRun(true, false);
     }
 
     void run() {
@@ -442,11 +461,126 @@ private:
     std::vector<ShellCasing> shells_;
     std::vector<AmbientMote> motes_;
     std::vector<SlashArc> slashes_;
+    std::vector<LightningBolt> bolts_;
     std::vector<AfterImage> afterImages_;
     std::vector<FloatingText> floats_;
     std::vector<Shockwave> shockwaves_;
+    SaveData saveData_{};
+    bool hasCheckpoint_ = false;
+
+    static const char* saveFilePath() { return "hollow_manor_save.dat"; }
+
+    static bool writeSaveFile(const SaveData& sd, const char* path = saveFilePath()) {
+        std::ofstream f(path, std::ios::trunc);
+        if (!f) return false;
+        f << SaveData::MAGIC << " " << SaveData::VERSION << "\n"
+          << sd.savedFloor << " " << sd.bestFloor << " " << sd.gold << " "
+          << sd.maxHp << " " << sd.attack << " " << sd.level << " "
+          << sd.xp << " " << sd.xpNext << " " << sd.potions << " " << sd.bombs << "\n"
+          << static_cast<unsigned>(sd.bowMask) << " " << sd.currentBow << " "
+          << static_cast<unsigned>(sd.swordMask) << " " << sd.currentSword << "\n"
+          << sd.arrowReserve[0] << " " << sd.arrowReserve[1] << " "
+          << sd.arrowReserve[2] << " " << sd.arrowReserve[3] << "\n";
+        return f.good();
+    }
+
+    static bool readSaveFile(SaveData& out, const char* path = saveFilePath()) {
+        std::ifstream f(path);
+        if (!f) return false;
+        std::uint32_t magic = 0, ver = 0;
+        if (!(f >> magic >> ver) || magic != SaveData::MAGIC || ver != SaveData::VERSION) return false;
+        SaveData sd;
+        unsigned bMask = 1u, sMask = 1u;
+        if (!(f >> sd.savedFloor >> sd.bestFloor >> sd.gold >> sd.maxHp >> sd.attack >> sd.level
+                >> sd.xp >> sd.xpNext >> sd.potions >> sd.bombs
+                >> bMask >> sd.currentBow >> sMask >> sd.currentSword
+                >> sd.arrowReserve[0] >> sd.arrowReserve[1] >> sd.arrowReserve[2] >> sd.arrowReserve[3])) {
+            return false;
+        }
+        sd.savedFloor = std::max(1, sd.savedFloor);
+        sd.bestFloor = std::max(sd.savedFloor, sd.bestFloor);
+        sd.maxHp = std::max(60, sd.maxHp);
+        sd.attack = std::max(10, sd.attack);
+        sd.level = std::max(1, sd.level);
+        sd.xpNext = std::max(25, sd.xpNext);
+        sd.bowMask = static_cast<std::uint8_t>((bMask | 1u) & 0x0Fu);
+        sd.swordMask = static_cast<std::uint8_t>((sMask | 1u) & 0x1Fu);
+        sd.currentBow = std::clamp(sd.currentBow, 0, 3);
+        sd.currentSword = std::clamp(sd.currentSword, 0, 4);
+        out = sd;
+        return true;
+    }
+
+    void loadCheckpoint() {
+        SaveData sd;
+        if (readSaveFile(sd)) {
+            saveData_ = sd;
+            bestFloor_ = std::max(bestFloor_, sd.bestFloor);
+            hasCheckpoint_ = (sd.savedFloor > 1);
+        }
+    }
+
+    void saveCheckpoint(int nextStageFloor) {
+        saveData_.savedFloor = std::max(saveData_.savedFloor, nextStageFloor);
+        saveData_.bestFloor = std::max(bestFloor_, nextStageFloor);
+        bestFloor_ = saveData_.bestFloor;
+        saveData_.gold = player_.gold;
+        saveData_.maxHp = player_.maxHp;
+        saveData_.attack = player_.attack;
+        saveData_.level = player_.level;
+        saveData_.xp = player_.xp;
+        saveData_.xpNext = player_.xpNext;
+        saveData_.potions = std::max(1, player_.potions);
+        saveData_.bombs = std::max(1, player_.bombs);
+        saveData_.bowMask = static_cast<std::uint8_t>(
+            (player_.gunUnlocked[0] ? 1u : 0u) | (player_.gunUnlocked[1] ? 2u : 0u) |
+            (player_.gunUnlocked[2] ? 4u : 0u) | (player_.gunUnlocked[3] ? 8u : 0u));
+        saveData_.currentBow = std::clamp(player_.currentGun, 0, 3);
+        saveData_.swordMask = static_cast<std::uint8_t>(
+            (player_.swordUnlocked[0] ? 1u : 0u) | (player_.swordUnlocked[1] ? 2u : 0u) |
+            (player_.swordUnlocked[2] ? 4u : 0u) | (player_.swordUnlocked[3] ? 8u : 0u) |
+            (player_.swordUnlocked[4] ? 16u : 0u));
+        saveData_.currentSword = std::clamp(player_.currentSword, 0, 4);
+        for (int i = 0; i < 4; ++i) saveData_.arrowReserve[i] = player_.gunReserve[static_cast<std::size_t>(i)];
+        if (writeSaveFile(saveData_)) {
+            hasCheckpoint_ = (saveData_.savedFloor > 1);
+        }
+    }
+
+    void applyCheckpointToPlayer(Player& p) {
+        const auto guns = getGuns();
+        p.gold = saveData_.gold;
+        p.maxHp = saveData_.maxHp;
+        p.hp = saveData_.maxHp;
+        p.displayHp = static_cast<float>(saveData_.maxHp);
+        p.attack = saveData_.attack;
+        p.level = saveData_.level;
+        p.xp = saveData_.xp;
+        p.xpNext = saveData_.xpNext;
+        p.potions = std::max(1, saveData_.potions);
+        p.bombs = std::max(1, saveData_.bombs);
+        for (std::size_t i = 0; i < 4; ++i) {
+            p.gunUnlocked[i] = ((saveData_.bowMask & (1u << i)) != 0u) || (i == 0);
+            p.gunAmmo[i] = p.gunUnlocked[i] ? guns[i].maxMag : 0;
+            p.gunReserve[i] = p.gunUnlocked[i] ? std::max(guns[i].maxMag * 2, saveData_.arrowReserve[i]) : 0;
+        }
+        p.currentGun = p.gunUnlocked[static_cast<std::size_t>(saveData_.currentBow)] ? saveData_.currentBow : 0;
+        p.ammo = p.gunAmmo[static_cast<std::size_t>(p.currentGun)];
+        p.maxAmmo = guns[static_cast<std::size_t>(p.currentGun)].maxMag;
+        p.reserveAmmo = p.gunReserve[static_cast<std::size_t>(p.currentGun)];
+        for (std::size_t i = 0; i < 5; ++i) {
+            p.swordUnlocked[i] = ((saveData_.swordMask & (1u << i)) != 0u) || (i == 0);
+        }
+        p.currentSword = p.swordUnlocked[static_cast<std::size_t>(saveData_.currentSword)] ? saveData_.currentSword : 0;
+    }
     std::vector<SoundRipple> soundRipples_;
     std::vector<ThrownBomb> bombs_;
+    static int shopCardToAction(std::size_t cardIdx) {
+        if (cardIdx < 4) return static_cast<int>(cardIdx);          // Bows 0..3
+        if (cardIdx < 8) return 21 + static_cast<int>(cardIdx - 4); // Swords 1..4 (action 21..24)
+        return 4 + static_cast<int>(cardIdx - 8);                   // 4=Arrows, 5=Tonic, 6=Bomb
+    }
+
     std::vector<UpgradeOption> currentUpgrades_;
     std::vector<sf::FloatRect> upgradeCardRects_;
     std::vector<sf::FloatRect> shopCardRects_;
@@ -460,19 +594,34 @@ private:
 
     static std::array<GunDef, 4> getGuns() {
         return {{
-            {"SILENCED .38", "Quiet · Balanced\nOpt 165 / Max 280", 0, 6, 1.00f, 0.36f, 500.f, 165.f, 280.f, 86.f, 1, 0.f, {255, 224, 128}, 1.05f, 18},
-            {"DART RIFLE", "Silent · Long Range\nOpt 320 / Max 440", 65, 5, 1.30f, 0.46f, 640.f, 320.f, 440.f, 48.f, 1, 0.f, {92, 248, 224}, 1.35f, 15},
-            {"COACH SHOTGUN", "LOUD · 5-Pellet Close\nOpt 95 / Max 190", 95, 4, 0.62f, 0.64f, 460.f, 95.f, 190.f, 260.f, 5, 0.34f, {255, 148, 72}, 1.55f, 12},
-            {"PHANTOM SMG", "Fast · Suppressed\nOpt 150 / Max 265", 135, 12, 0.78f, 0.14f, 520.f, 150.f, 265.f, 115.f, 1, 0.08f, {168, 214, 255}, 1.25f, 36}
+            {"SHORTBOW", "Whisper · 3x Stealth\nQuiet · No Reload", 0, 24, 1.05f, 0.30f, 540.f, 200.f, 330.f, 56.f, 1, 0.f, {255, 224, 128}, 0.f, 24, "Whisper Arrow", 0},
+            {"LONGBOW", "Broadhead · Pierce x2\nNo Falloff · Silent", 65, 18, 1.38f, 0.42f, 680.f, 360.f, 500.f, 44.f, 1, 0.f, {92, 248, 224}, 0.f, 18, "Broadhead Arrow", 1},
+            {"RECURVE", "Voidfang · 3x Volley\nCHILLS & Slows Foes", 95, 16, 0.86f, 0.50f, 530.f, 180.f, 310.f, 155.f, 3, 0.24f, {196, 124, 255}, 0.f, 16, "Voidfang Arrow", 2},
+            {"SUNFIRE BOW", "Blaze · BLAST + BURN\n54px Fire Splash", 135, 14, 1.50f, 0.48f, 580.f, 280.f, 420.f, 118.f, 1, 0.f, {255, 138, 52}, 0.f, 14, "Blaze Arrow", 3}
         }};
     }
 
-    void startNewRun(bool toTitle = false) {
-        floor_ = 1;
+    static std::array<SwordDef, 5> getSwords() {
+        return {{
+            {"IRON BLADE", "Starter Steel · 4.5x Backstab", 0, 1.00f, 4.5f, 2.2f, 0.f, SwordEffect::None, {210, 228, 246}},
+            {"EMBERBRAND", "Fire Sword · Burns over time", 85, 1.25f, 4.6f, 2.4f, 6.f, SwordEffect::Fire, {255, 128, 42}},
+            {"FROSTFANG", "Ice Sword · Chills & slows 55%", 95, 1.15f, 4.6f, 2.4f, 6.f, SwordEffect::Frost, {112, 228, 255}},
+            {"STORMREAVER", "Magic · Chain Lightning x2", 120, 1.30f, 4.8f, 2.6f, 10.f, SwordEffect::Lightning, {196, 152, 255}},
+            {"VOIDBANE", "Shadow · Lifesteal + 5x Stab", 150, 1.45f, 5.2f, 3.0f, 12.f, SwordEffect::Shadow, {246, 82, 178}}
+        }};
+    }
+
+    void startNewRun(bool toTitle = false, bool fromCheckpoint = true) {
+        const bool useCp = fromCheckpoint && hasCheckpoint_ && saveData_.savedFloor > 1 && net_.role != NetRole::Client;
+        floor_ = useCp ? saveData_.savedFloor : 1;
         runTimer_ = 0.f;
         hauntAlert_ = 0;
         player_ = Player{};
         for (auto& r : remotes_) r = Player{};
+        if (useCp) {
+            applyCheckpointToPlayer(player_);
+            for (auto& r : remotes_) applyCheckpointToPlayer(r);
+        }
         readyMask_ = 0;
         if (toTitle) {
             hasSavedRemote_ = {};
@@ -486,7 +635,11 @@ private:
             reconnectToastTimer_ = 0.f;
         }
         mode_ = toTitle ? GameMode::Title : GameMode::Playing;
-        loadFloor(1, false);
+        loadFloor(floor_, false);
+        if (useCp && !toTitle) {
+            reconnectToast_ = "RESUMED AT CHECKPOINT FLOOR " + std::to_string(floor_);
+            reconnectToastTimer_ = 2.8f;
+        }
     }
 
     void initMotes() {
@@ -506,6 +659,11 @@ private:
     void loadFloor(int floorNum, bool playSfx, std::uint32_t forcedSeed = 0) {
         floor_ = floorNum;
         bestFloor_ = std::max(bestFloor_, floor_);
+        if (net_.role != NetRole::Client && floorNum > 1 && ((floorNum - 1) % 3 == 0)) {
+            saveCheckpoint(floorNum);
+            reconnectToast_ = "BOSS STAGE CLEARED! SAVED FLOOR " + std::to_string(floorNum);
+            reconnectToastTimer_ = 3.2f;
+        }
         if (forcedSeed != 0) {
             net_.floorSeed = forcedSeed;
         } else if (net_.role != NetRole::Client) {
@@ -557,6 +715,7 @@ private:
         particles_.clear();
         shells_.clear();
         slashes_.clear();
+        bolts_.clear();
         afterImages_.clear();
         floats_.clear();
         shockwaves_.clear();
@@ -702,6 +861,12 @@ private:
                         audio_.play(Sfx::Swap, 34.f);
                     } else if (key->code == sf::Keyboard::Key::Enter || key->code == sf::Keyboard::Key::Space) {
                         activateMenuItem(menuIndex_);
+                    } else if (key->code == sf::Keyboard::Key::N && hasCheckpoint_) {
+                        saveData_ = SaveData{};
+                        hasCheckpoint_ = false;
+                        writeSaveFile(saveData_);
+                        startNewRun(false, false);
+                        audio_.play(Sfx::Stairs, 60.f, 1.0f);
                     }
                 } else if (mode_ == GameMode::Playing) {
                     if (key->code == sf::Keyboard::Key::Escape || key->code == sf::Keyboard::Key::P) {
@@ -742,6 +907,8 @@ private:
                     } else if (key->code == sf::Keyboard::Key::R) {
                         if (net_.role == NetRole::Client) pendingTouch_.reload = true;
                         else tryReload();
+                    } else if (key->code == sf::Keyboard::Key::V) {
+                        toggleWeaponMode();
                     }
                 } else if (mode_ == GameMode::Shop) {
                     if (key->code == sf::Keyboard::Key::Escape || key->code == sf::Keyboard::Key::B) {
@@ -750,9 +917,13 @@ private:
                     else if (key->code == sf::Keyboard::Key::Num2) handleShopBuy(1);
                     else if (key->code == sf::Keyboard::Key::Num3) handleShopBuy(2);
                     else if (key->code == sf::Keyboard::Key::Num4) handleShopBuy(3);
-                    else if (key->code == sf::Keyboard::Key::Num5) handleShopBuy(4);
-                    else if (key->code == sf::Keyboard::Key::Num6) handleShopBuy(5);
-                    else if (key->code == sf::Keyboard::Key::Num7) handleShopBuy(6);
+                    else if (key->code == sf::Keyboard::Key::Num5) handleShopBuy(21);
+                    else if (key->code == sf::Keyboard::Key::Num6) handleShopBuy(22);
+                    else if (key->code == sf::Keyboard::Key::Num7) handleShopBuy(23);
+                    else if (key->code == sf::Keyboard::Key::Num8) handleShopBuy(24);
+                    else if (key->code == sf::Keyboard::Key::Num9) handleShopBuy(4);
+                    else if (key->code == sf::Keyboard::Key::Num0) handleShopBuy(5);
+                    else if (key->code == sf::Keyboard::Key::Hyphen) handleShopBuy(6);
                 } else if (mode_ == GameMode::Paused) {
                     if (key->code == sf::Keyboard::Key::Escape || key->code == sf::Keyboard::Key::P) {
                         mode_ = GameMode::Playing;
@@ -797,7 +968,7 @@ private:
                 } else if (mode_ == GameMode::Shop) {
                     bool hit = false;
                     for (std::size_t i = 0; i < shopCardRects_.size(); ++i) {
-                        if (shopCardRects_[i].contains(mp)) { handleShopBuy(static_cast<int>(i)); hit = true; break; }
+                        if (shopCardRects_[i].contains(mp)) { handleShopBuy(shopCardToAction(i)); hit = true; break; }
                     }
                     if (!hit) mode_ = GameMode::Playing;
                 } else if (mode_ == GameMode::GameOver) {
@@ -819,6 +990,10 @@ private:
                     mouseLayoutDrag_ = false;
                     touch_.endEditDrag();
                 }
+            } else if (const auto* mw = event->getIf<sf::Event::MouseWheelScrolled>()) {
+                if (mode_ == GameMode::Playing && std::abs(mw->delta) > 0.01f) {
+                    toggleWeaponMode();
+                }
             } else if (const auto* mb = event->getIf<sf::Event::MouseButtonPressed>()) {
                 if (mode_ == GameMode::TouchLayout && mb->button == sf::Mouse::Button::Left) {
                     const sf::Vector2f mp = window_.mapPixelToCoords(mb->position, uiView_);
@@ -833,8 +1008,13 @@ private:
                     audio_.play(Sfx::Swap, 48.f);
                 } else if (mode_ == GameMode::Playing) {
                     if (mb->button == sf::Mouse::Button::Left) {
-                        if (net_.role == NetRole::Client) pendingTouch_.fire = true;
-                        else tryGunShot();
+                        if (localOp().holdingSword) {
+                            if (net_.role == NetRole::Client) pendingTouch_.knife = true;
+                            else tryKnifeStab();
+                        } else {
+                            if (net_.role == NetRole::Client) pendingTouch_.fire = true;
+                            else tryGunShot();
+                        }
                     } else if (mb->button == sf::Mouse::Button::Right) {
                         if (net_.role == NetRole::Client) pendingTouch_.knife = true;
                         else tryKnifeStab();
@@ -856,7 +1036,7 @@ private:
                     const sf::Vector2f mp = window_.mapPixelToCoords(mb->position, uiView_);
                     for (std::size_t i = 0; i < shopCardRects_.size(); ++i) {
                         if (shopCardRects_[i].contains(mp)) {
-                            handleShopBuy(static_cast<int>(i));
+                            handleShopBuy(shopCardToAction(i));
                             break;
                         }
                     }
@@ -971,6 +1151,11 @@ private:
             if (it->life <= 0.f) it = slashes_.erase(it);
             else ++it;
         }
+        for (auto it = bolts_.begin(); it != bolts_.end();) {
+            it->life -= dt;
+            if (it->life <= 0.f) it = bolts_.erase(it);
+            else ++it;
+        }
         for (auto it = afterImages_.begin(); it != afterImages_.end();) {
             it->life -= dt;
             if (it->life <= 0.f) it = afterImages_.erase(it);
@@ -1018,7 +1203,7 @@ private:
                     player_.ammo = player_.gunAmmo[gi];
                     player_.reserveAmmo = player_.gunReserve[gi];
                     audio_.play(Sfx::Ammo, 62.f, 1.24f);
-                    addFloat("RELOADED!", player_.pos + sf::Vector2f{0.f, -24.f}, {118, 255, 214}, 13);
+                    addFloat("QUIVER READY!", player_.pos + sf::Vector2f{0.f, -24.f}, {118, 255, 214}, 13);
                 }
             }
         }
@@ -1187,25 +1372,8 @@ private:
     }
 
     void tryReload() {
-        if (player_.downed) return;
-        if (player_.carryingBody) {
-            addFloat("DROP BODY [E]", player_.pos + sf::Vector2f{0.f, -22.f}, {255, 198, 128}, 12);
-            return;
-        }
-        const auto gi = static_cast<std::size_t>(player_.currentGun);
-        const GunDef gun = getGuns()[gi];
-        if (player_.reloadTimer > 0.f) return;
-        if (player_.gunAmmo[gi] >= gun.maxMag) return;
-        if (player_.gunReserve[gi] <= 0) {
-            audio_.play(Sfx::EmptyClick, 56.f, 0.9f);
-            addFloat("NO RESERVE [B]", player_.pos + sf::Vector2f{0.f, -22.f}, {255, 128, 108}, 12);
-            return;
-        }
-        player_.reloadTimer = gun.reloadTime;
-        player_.reloadDuration = gun.reloadTime;
-        spawnEmptyMagDrop(player_.pos, player_.aimDir, player_.facingLeft);
-        audio_.play(Sfx::Swap, 54.f, 0.78f);
-        addFloat("RELOADING...", player_.pos + sf::Vector2f{0.f, -24.f}, {255, 214, 96}, 12);
+        // Arrows require NO reloading — [R] / QUIV swaps bow & arrow class smoothly!
+        cycleGun();
     }
 
     void cycleGunFor(Player& target, bool isPartner) {
@@ -1237,6 +1405,41 @@ private:
             cycleGunFor(buyer, isPartner);
             return;
         }
+        if (idx == 25) {
+            for (int off = 1; off <= 5; ++off) {
+                const int nxt = (buyer.currentSword + off) % 5;
+                if (buyer.swordUnlocked[static_cast<std::size_t>(nxt)]) {
+                    buyer.currentSword = nxt;
+                    audio_.play(Sfx::Swap, 48.f, 1.15f);
+                    break;
+                }
+            }
+            return;
+        }
+        if (idx >= 20 && idx < 25) {
+            const int sid = idx - 20;
+            const auto ui = static_cast<std::size_t>(sid);
+            const auto swords = getSwords();
+            if (buyer.swordUnlocked[ui]) {
+                buyer.currentSword = sid;
+                audio_.play(Sfx::Swap, 52.f, 1.18f);
+                addFloat((isPartner ? "P2 EQUIPPED " : "EQUIPPED ") + swords[ui].name,
+                         buyer.pos + sf::Vector2f{0.f, -26.f}, swords[ui].arcColor, 14);
+                return;
+            }
+            if (buyer.gold >= swords[ui].price) {
+                buyer.gold -= swords[ui].price;
+                buyer.swordUnlocked[ui] = true;
+                buyer.currentSword = sid;
+                audio_.play(Sfx::Buy, 70.f, 1.08f);
+                spawnBurst(buyer.pos, swords[ui].arcColor, 18, 120.f, true);
+                addFloat((isPartner ? "P2 FORGED " : "FORGED ") + swords[ui].name + "!",
+                         buyer.pos + sf::Vector2f{0.f, -28.f}, swords[ui].arcColor, 15);
+            } else {
+                audio_.play(Sfx::EmptyClick, 56.f);
+            }
+            return;
+        }
         if (idx >= 0 && idx < 4) {
             const auto ui = static_cast<std::size_t>(idx);
             if (buyer.gunUnlocked[ui]) {
@@ -1265,7 +1468,7 @@ private:
                 buyer.reserveAmmo = buyer.gunReserve[gi];
                 buyer.reloadTimer = 0.f;
                 audio_.play(Sfx::Buy, 64.f);
-                addFloat(isPartner ? "P2 AMMO REFILLED" : "AMMO REFILLED",
+                addFloat(isPartner ? "P2 QUIVER REFILLED" : "QUIVER REFILLED",
                          buyer.pos + sf::Vector2f{0.f, -24.f}, {255, 224, 128}, 14);
             } else {
                 audio_.play(Sfx::EmptyClick, 56.f);
@@ -1295,7 +1498,7 @@ private:
 
     void handleShopBuy(int idx) {
         if (net_.role == NetRole::Client) {
-            net_.sendShopAction(static_cast<std::uint8_t>(std::clamp(idx, 0, 14)));
+            net_.sendShopAction(static_cast<std::uint8_t>(std::clamp(idx, 0, 25)));
             return;
         }
         applyShopAction(player_, idx, false);
@@ -1405,32 +1608,33 @@ private:
             addFloat("DROP BODY [E]", player_.pos + sf::Vector2f{0.f, -22.f}, {255, 198, 128}, 12);
             return;
         }
-        if (player_.downed || player_.reloadTimer > 0.f || player_.gunCooldown > 0.f || player_.hurtTimer > 0.f || player_.dashTimer > 0.f) return;
+        if (player_.downed || player_.gunCooldown > 0.f || player_.hurtTimer > 0.f || player_.dashTimer > 0.f) return;
         const auto gi = static_cast<std::size_t>(player_.currentGun);
         const GunDef gun = getGuns()[gi];
-        player_.ammo = player_.gunAmmo[gi];
-        player_.reserveAmmo = player_.gunReserve[gi];
-        if (player_.ammo <= 0) {
-            if (player_.gunReserve[gi] > 0) {
-                tryReload();
-            } else {
-                audio_.play(Sfx::EmptyClick, 58.f, rng_.rangeFloat(0.95f, 1.08f));
-                addFloat("EMPTY! [B] AMMO", player_.pos + sf::Vector2f{0.f, -22.f}, {255, 168, 128}, 13);
-            }
-            player_.gunCooldown = 0.28f;
+        // Continuous quiver draw — zero reload pause!
+        player_.reloadTimer = 0.f;
+        int totalArrows = player_.gunAmmo[gi] + player_.gunReserve[gi];
+        if (totalArrows <= 0) {
+            audio_.play(Sfx::EmptyClick, 58.f, rng_.rangeFloat(0.95f, 1.08f));
+            addFloat("NO ARROWS! [B] QUIVER", player_.pos + sf::Vector2f{0.f, -22.f}, {255, 168, 128}, 13);
+            player_.gunCooldown = 0.25f;
             return;
         }
-        player_.gunAmmo[gi] -= 1;
+        totalArrows -= 1;
+        player_.gunAmmo[gi] = std::min(gun.maxMag, totalArrows);
+        player_.gunReserve[gi] = std::max(0, totalArrows - player_.gunAmmo[gi]);
         player_.ammo = player_.gunAmmo[gi];
+        player_.reserveAmmo = player_.gunReserve[gi];
         player_.gunCooldown = gun.fireCd;
         player_.muzzleFlash = 1.f;
-        player_.recoilKick = (player_.currentGun == 2) ? 8.f : 5.f;
-        reticlePulse_ = (player_.currentGun == 2) ? 1.5f : 1.0f;
-        shakePower_ = std::max(shakePower_, (player_.currentGun == 2) ? 6.f : 2.2f);
+        player_.recoilKick = 4.5f;
+        reticlePulse_ = (gun.arrowClass == 2 || gun.arrowClass == 3) ? 1.25f : 0.9f;
+        shakePower_ = std::max(shakePower_, (gun.arrowClass == 3) ? 4.2f : 1.8f);
 
         const sf::Vector2f spawn = player_.pos + player_.aimDir * 14.f;
         const int baseDmg = std::max(1, static_cast<int>(player_.attack * gun.dmgMult));
         const float baseAng = std::atan2(player_.aimDir.y, player_.aimDir.x);
+        const int pierce = (gun.arrowClass == 1) ? 2 : 0; // Broadhead pierces up to 2 foes!
 
         for (int p = 0; p < gun.pellets; ++p) {
             const float off = (gun.pellets > 1)
@@ -1439,23 +1643,14 @@ private:
             const float a = baseAng + off;
             const sf::Vector2f dir{std::cos(a), std::sin(a)};
             projectiles_.push_back({spawn, dir * gun.speed, 3.8f, baseDmg, 1.8f, gun.tracerColor, true,
-                                    spawn, gun.optRange, gun.maxRange});
+                                    spawn, gun.optRange, gun.maxRange, gun.arrowClass, pierce});
         }
 
-        if (player_.currentGun == 2) audio_.play(Sfx::Shotgun, 78.f, rng_.rangeFloat(0.95f, 1.06f));
-        else audio_.play(Sfx::SilentShot, 60.f, rng_.rangeFloat(0.94f, 1.12f));
-        spawnBurst(spawn, gun.tracerColor, (player_.currentGun == 2) ? 14 : 7, 105.f, true);
-        // Subtle drifting muzzle smoke puff
-        spawnParticle(spawn + player_.aimDir * 4.f, player_.aimDir * 28.f + sf::Vector2f{0.f, -14.f},
-                      rng_.rangeFloat(4.5f, 7.5f), 0.38f, {208, 206, 214, 125}, false);
-        // Eject spinning brass shell casing sideways!
-        if (shells_.size() < 48) {
-            const sf::Vector2f side{-player_.aimDir.y, player_.aimDir.x};
-            shells_.push_back({player_.pos + player_.aimDir * 6.f,
-                               side * rng_.rangeFloat(52.f, 88.f) - player_.aimDir * rng_.rangeFloat(14.f, 34.f),
-                               rng_.rangeFloat(0.f, 360.f), rng_.rangeFloat(420.f, 820.f), 6.f});
-        }
-        emitSound(player_.pos, gun.noiseRadius, player_.currentGun == 2, gun.tracerColor);
+        // Crisp bowstring release audio & class-tinted release spark/feather puff (no brass casings!)
+        const float pitch = (gun.arrowClass == 0) ? 1.18f : (gun.arrowClass == 1 ? 0.96f : (gun.arrowClass == 2 ? 1.32f : 0.86f));
+        audio_.play(Sfx::SilentShot, gun.arrowClass == 3 ? 68.f : 52.f, rng_.rangeFloat(pitch * 0.95f, pitch * 1.05f));
+        spawnBurst(spawn, gun.tracerColor, (gun.arrowClass == 2 || gun.arrowClass == 3) ? 10 : 5, 92.f, true);
+        emitSound(player_.pos, gun.noiseRadius, gun.arrowClass == 3, gun.tracerColor);
     }
 
     void tryKnifeStab() {
@@ -1464,42 +1659,79 @@ private:
             return;
         }
         if (player_.knifeCooldown > 0.f || player_.dashTimer > 0.f || player_.hurtTimer > 0.f) return;
+        const auto swi = static_cast<std::size_t>(std::clamp(player_.currentSword, 0, 4));
+        const SwordDef sw = getSwords()[swi];
+        const float reach = player_.knifeReach + sw.reachBonus;
         player_.attackAngle = std::atan2(player_.aimDir.y, player_.aimDir.x);
-        player_.attackTimer = 0.16f;
-        player_.knifeCooldown = 0.32f;
+        player_.attackTimer = 0.20f;
+        player_.knifeCooldown = 0.30f;
         player_.state = EntityState::Attack;
-        reticlePulse_ = 0.9f;
+        reticlePulse_ = 0.95f;
 
-        slashes_.push_back({player_.pos, player_.attackAngle, 1.25f, player_.knifeReach * 0.85f,
-                            0.12f, 0.12f, {140, 246, 228}, false});
+        slashes_.push_back({player_.pos, player_.attackAngle, 1.48f, reach * 0.92f,
+                            0.15f, 0.15f, sw.arcColor, sw.effect != SwordEffect::None});
+
+        auto applySwordMagic = [&](Enemy& e, bool isBack) {
+            if (sw.effect == SwordEffect::Fire) {
+                e.burnTimer = 3.5f;
+                e.burnTick = 0.45f;
+                spawnBurst(e.pos, {255, 138, 42}, 10, 120.f, true);
+                addFloat("IGNITE!", e.pos + sf::Vector2f{0.f, -34.f}, {255, 162, 62}, 12);
+            } else if (sw.effect == SwordEffect::Frost) {
+                e.chillTimer = 3.6f;
+                spawnBurst(e.pos, {126, 232, 255}, 12, 110.f, true);
+                addFloat("CHILLED!", e.pos + sf::Vector2f{0.f, -34.f}, {132, 236, 255}, 12);
+            } else if (sw.effect == SwordEffect::Lightning) {
+                int chained = 0;
+                const int arcDmg = std::max(6, static_cast<int>(player_.attack * sw.dmgMult * 0.65f));
+                for (auto& other : enemies_) {
+                    if (other.get() == &e || other->hp <= 0) continue;
+                    if (distSq(other->pos, e.pos) <= 125.f * 125.f && chained < 2) {
+                        other->hp -= arcDmg;
+                        other->flashTimer = 0.16f;
+                        other->alerted = true;
+                        bolts_.push_back({e.pos, other->pos, 0.18f, 0.18f, {178, 232, 255}});
+                        spawnBurst(other->pos, {196, 152, 255}, 8, 95.f, true);
+                        addFloat("ZAP " + std::to_string(arcDmg), other->pos + sf::Vector2f{0.f, -20.f}, {196, 178, 255}, 12);
+                        ++chained;
+                    }
+                }
+            } else if (sw.effect == SwordEffect::Shadow) {
+                const int leech = isBack ? 10 : 6;
+                player_.hp = std::min(player_.maxHp, player_.hp + leech);
+                spawnBurst(player_.pos, {246, 82, 178}, 8, 70.f, true);
+                addFloat("+" + std::to_string(leech) + " HP", player_.pos + sf::Vector2f{0.f, -30.f}, {255, 132, 214}, 12);
+            }
+        };
 
         bool hitAny = false;
         for (auto it = enemies_.begin(); it != enemies_.end();) {
             Enemy& e = **it;
             const sf::Vector2f toE = e.pos - player_.pos;
             const float d = length(toE);
-            if (d <= player_.knifeReach + e.halfSize.x) {
+            if (d <= reach + e.halfSize.x) {
                 const float ang = std::atan2(toE.y, toE.x);
-                if (std::abs(clampAngleDiff(player_.attackAngle, ang)) <= 1.05f || d < 24.f) {
+                if (std::abs(clampAngleDiff(player_.attackAngle, ang)) <= 1.15f || d < 28.f) {
                     hitAny = true;
                     const bool fromBack = isBehindEnemy(player_.pos, e);
 
                     if (!fromBack) {
-                        // Front knife slash works (normal damage), but alerts enemy!
-                        const int frontDmg = std::max(1, static_cast<int>(player_.attack * 0.95f) + rng_.rangeInt(-2, 2));
+                        // Front sword slash works (scaled by sword dmgMult), alerts enemy!
+                        const int frontDmg = std::max(1, static_cast<int>(player_.attack * sw.dmgMult) + rng_.rangeInt(-2, 2));
                         e.hp -= frontDmg;
                         e.flashTimer = 0.14f;
                         e.hurtTimer = e.kind == EnemyKind::Warden ? 0.06f : 0.18f;
                         e.state = EntityState::Hurt;
-                        e.vel = normalize(toE) * 115.f;
+                        e.vel = normalize(toE) * 125.f;
                         e.alerted = true;
                         e.suspicion = 1.f;
                         e.facingAngle = std::atan2(-toE.y, -toE.x);
-                        player_.fury = std::min(100.f, player_.fury + 8.f);
+                        player_.fury = std::min(100.f, player_.fury + 9.f);
                         audio_.play(Sfx::Hit, 62.f, rng_.rangeFloat(0.95f, 1.12f));
-                        spawnBurst((player_.pos + e.pos) * 0.5f, {255, 198, 128}, 9, 125.f, true);
-                        addFloat(std::to_string(frontDmg), e.pos + sf::Vector2f{0.f, -20.f}, {255, 214, 148}, 14);
-                        shakePower_ = std::max(shakePower_, 3.5f);
+                        spawnBurst((player_.pos + e.pos) * 0.5f, sw.arcColor, 10, 130.f, true);
+                        addFloat(std::to_string(frontDmg), e.pos + sf::Vector2f{0.f, -20.f}, sw.arcColor, 14);
+                        applySwordMagic(e, false);
+                        shakePower_ = std::max(shakePower_, 3.8f);
                         if (e.hp <= 0) {
                             onEnemyKilled(e);
                             it = enemies_.erase(it);
@@ -1510,8 +1742,8 @@ private:
 
                     // Brutal BACKSTAB execution!
                     const bool isBoss = (e.kind == EnemyKind::Warden);
-                    const int dmg = isBoss ? static_cast<int>(player_.attack * 2.2f)
-                                           : std::max(e.hp, static_cast<int>(player_.attack * 4.5f));
+                    const int dmg = isBoss ? static_cast<int>(player_.attack * sw.dmgMult * sw.bossBackstabMult)
+                                           : std::max(e.hp, static_cast<int>(player_.attack * sw.dmgMult * sw.backstabMult));
                     e.hp -= dmg;
                     e.flashTimer = 0.16f;
                     e.hurtTimer = isBoss ? 0.10f : 0.25f;
@@ -1522,9 +1754,10 @@ private:
                     player_.comboHitTimer = 3.0f;
                     player_.fury = std::min(100.f, player_.fury + 24.f);
                     audio_.play(Sfx::Backstab, 86.f, rng_.rangeFloat(0.94f, 1.04f));
-                    spawnBurst(e.pos, {92, 250, 224}, 20, 175.f, true);
+                    spawnBurst(e.pos, sw.arcColor, 22, 185.f, true);
                     addFloat(isBoss ? ("BACKSTAB " + std::to_string(dmg)) : "EXECUTED!",
-                             e.pos + sf::Vector2f{0.f, -26.f}, {92, 255, 224}, 17);
+                             e.pos + sf::Vector2f{0.f, -26.f}, sw.arcColor, 17);
+                    applySwordMagic(e, true);
                     shakePower_ = std::max(shakePower_, 8.5f);
                     hitstopTimer_ = std::max(hitstopTimer_, 0.055f);
 
@@ -1534,7 +1767,7 @@ private:
                         if (rng_.chance(0.45f) && player_.gunAmmo[gi] < player_.maxAmmo) {
                             player_.gunAmmo[gi] += 1;
                             player_.ammo = player_.gunAmmo[gi];
-                            addFloat("+1 BULLET", player_.pos + sf::Vector2f{0.f, -34.f}, {255, 224, 128}, 12);
+                            addFloat("+1 ARROW", player_.pos + sf::Vector2f{0.f, -34.f}, {255, 224, 128}, 12);
                         }
                         onEnemyKilled(e);
                         it = enemies_.erase(it);
@@ -1544,6 +1777,15 @@ private:
                 }
             }
             ++it;
+        }
+        // Clean up any enemies slain by Stormreaver chain lightning
+        for (auto it = enemies_.begin(); it != enemies_.end();) {
+            if ((*it)->hp <= 0) {
+                onEnemyKilled(**it);
+                it = enemies_.erase(it);
+            } else {
+                ++it;
+            }
         }
 
         // Allow knifing wooden crates silently too!
@@ -1710,7 +1952,14 @@ private:
         }
         if (e.dropsKey) {
             spawnPickup(PickupKind::Key, e.pos, 1);
-            addFloat("MANOR LORD SLAIN!", e.pos + sf::Vector2f{0.f, -26.f}, {255, 224, 96}, 18);
+            if (e.kind == EnemyKind::Warden) {
+                saveCheckpoint(floor_ + 1);
+                addFloat("BOSS SLAIN — CHECKPOINT SAVED!", e.pos + sf::Vector2f{0.f, -26.f}, {255, 224, 96}, 18);
+                reconnectToast_ = "BOSS CLEARED! PROGRESS SAVED AT FLOOR " + std::to_string(floor_ + 1);
+                reconnectToastTimer_ = 3.8f;
+            } else {
+                addFloat("FLOOR KEY!", e.pos + sf::Vector2f{0.f, -26.f}, {255, 224, 96}, 18);
+            }
         }
     }
 
@@ -1834,6 +2083,44 @@ private:
             }
         }
 
+        for (auto& swp : dungeon_.swordPickups) {
+            if (!swp.collected && distSq(player_.pos, swp.pos) < 56.f * 56.f) {
+                swp.collected = true;
+                const auto sid = static_cast<std::size_t>(std::clamp<int>(swp.swordId, 1, 4));
+                const auto sw = getSwords()[sid];
+                if (!player_.swordUnlocked[sid]) {
+                    player_.swordUnlocked[sid] = true;
+                    player_.currentSword = static_cast<int>(sid);
+                    audio_.play(Sfx::Shrine, 72.f, 1.15f);
+                    shockwaves_.push_back({swp.pos, 4.f, 64.f, 0.34f, 0.34f, sw.arcColor});
+                    spawnBurst(swp.pos, sw.arcColor, 24, 150.f, true);
+                    addFloat("FOUND " + sw.name + "!", swp.pos + sf::Vector2f{0.f, -28.f}, sw.arcColor, 16);
+                    reconnectToast_ = sw.name + " — " + sw.desc;
+                    reconnectToastTimer_ = 3.4f;
+                } else {
+                    player_.gold += 30;
+                    audio_.play(Sfx::Buy, 62.f, 1.1f);
+                    addFloat("SALVAGED +30G", swp.pos + sf::Vector2f{0.f, -24.f}, {255, 224, 96}, 14);
+                }
+                return;
+            }
+        }
+
+        for (auto& ln : dungeon_.loreNotes) {
+            if (!ln.read && distSq(player_.pos, ln.pos) < 52.f * 52.f) {
+                ln.read = true;
+                player_.gold += 25;
+                player_.xp += 15;
+                audio_.play(Sfx::Key, 58.f, 1.35f);
+                spawnBurst(ln.pos, {255, 224, 148}, 16, 110.f, true);
+                addFloat(Dungeon::loreChapterTitle(ln.chapter), ln.pos + sf::Vector2f{0.f, -34.f}, {255, 224, 112}, 14);
+                addFloat(Dungeon::loreChapterText(ln.chapter), ln.pos + sf::Vector2f{0.f, -18.f}, {238, 228, 206}, 12);
+                reconnectToast_ = std::string(Dungeon::loreChapterTitle(ln.chapter)) + " — " + Dungeon::loreChapterText(ln.chapter);
+                reconnectToastTimer_ = 4.6f;
+                return;
+            }
+        }
+
         for (auto& sh : dungeon_.shrines) {
             if (!sh.used && distSq(player_.pos, sh.pos) < 52.f * 52.f) {
                 sh.used = true;
@@ -1915,6 +2202,31 @@ private:
             if (e.flashTimer > 0.f) e.flashTimer -= dt;
             if (e.attackCooldown > 0.f) e.attackCooldown -= dt;
 
+            // Elemental sword / Blaze arrow status effects (Burn DOT & Frost Chill!)
+            if (e.burnTimer > 0.f) {
+                e.burnTimer -= dt;
+                e.burnTick -= dt;
+                if (rng_.chance(dt * 12.f)) {
+                    spawnParticle(e.pos + sf::Vector2f{rng_.rangeFloat(-8.f, 8.f), rng_.rangeFloat(-10.f, 4.f)},
+                                  {rng_.rangeFloat(-18.f, 18.f), -34.f}, 2.8f, 0.28f, {255, 138, 42}, true);
+                }
+                if (e.burnTick <= 0.f) {
+                    e.burnTick = 0.55f;
+                    const int bd = std::max(3, 5 + floor_);
+                    e.hp -= bd;
+                    e.flashTimer = 0.08f;
+                    addFloat("BURN " + std::to_string(bd), e.pos + sf::Vector2f{0.f, -24.f}, {255, 148, 52}, 11);
+                }
+            }
+            if (e.chillTimer > 0.f) {
+                e.chillTimer -= dt;
+                if (rng_.chance(dt * 6.f)) {
+                    spawnParticle(e.pos + sf::Vector2f{rng_.rangeFloat(-8.f, 8.f), rng_.rangeFloat(-8.f, 6.f)},
+                                  {rng_.rangeFloat(-10.f, 10.f), 16.f}, 2.4f, 0.34f, {132, 236, 255}, true);
+                }
+            }
+            if (e.hp <= 0) continue;
+
             // Enemies react to whichever ALIVE player (P1..P4) is closer in co-op!
             sf::Vector2f targetPos = player_.pos;
             bool targetSneak = player_.sneaking;
@@ -1949,10 +2261,10 @@ private:
             if (e.kind != EnemyKind::Warden) {
                 if (inCone) {
                     const float alarmMult = (hauntAlert_ >= 3) ? 1.45f : (1.f + hauntAlert_ * 0.14f);
-                    const float fillRate = (1.f - std::min(0.75f, dist / std::max(1.f, effRange))) * (1.5f + player_.lightExposure * 2.5f) * alarmMult;
+                    const float fillRate = (1.f - std::min(0.75f, dist / std::max(1.f, effRange))) * (1.5f + targetExp * 2.5f) * alarmMult;
                     const float prev = e.suspicion;
                     e.suspicion = std::min(1.f, e.suspicion + fillRate * dt);
-                    e.investigatePos = player_.pos;
+                    e.investigatePos = targetPos;
                     e.investigateTimer = 4.6f;
                     e.investigating = true;
                     if (prev < 0.25f && e.suspicion >= 0.25f && !e.alerted) {
@@ -1963,10 +2275,20 @@ private:
                         e.state = EntityState::Walk;
                         raiseManorAlarm(e.pos, "SPOTTED!");
                         emitSound(e.pos, 140.f, false);
+                        // Coordinated squad callout: nearby guards investigate the Last Known Position!
+                        for (auto& ally : enemies_) {
+                            if (ally.get() != &e && !ally->alerted && !ally->runningToAlarm &&
+                                distSq(ally->pos, e.pos) < 210.f * 210.f) {
+                                ally->investigating = true;
+                                ally->investigatePos = targetPos;
+                                ally->investigateTimer = 5.5f;
+                                ally->state = EntityState::Walk;
+                            }
+                        }
                     }
                 } else if (e.alerted) {
                     if (hasLos) {
-                        e.investigatePos = player_.pos;
+                        e.investigatePos = targetPos;
                         e.investigateTimer = 5.0f;
                     } else {
                         e.investigateTimer -= dt;
@@ -2026,12 +2348,18 @@ private:
                 }
             }
 
-            const float lockdownSpeed = (hauntAlert_ >= 3) ? 1.28f : (1.f + hauntAlert_ * 0.06f);
+            const float chillMult = (e.chillTimer > 0.f) ? 0.45f : 1.0f;
+            const float lockdownSpeed = ((hauntAlert_ >= 3) ? 1.28f : (1.f + hauntAlert_ * 0.06f)) * chillMult;
             const bool seesPlayer = (e.kind == EnemyKind::Warden) ? hasLos : (e.alerted && hasLos);
             const auto faceToward = [&](float targetAngle, float turnRate) {
                 const float diff = clampAngleDiff(e.facingAngle, targetAngle);
                 e.facingAngle += std::clamp(diff, -turnRate * dt, turnRate * dt);
                 e.facingLeft = std::cos(e.facingAngle) < -0.15f;
+            };
+            // Smart BFS steering: walks straight when clear LOS, routes through doorways around walls otherwise!
+            const auto smartDir = [&](const sf::Vector2f& goalPos) {
+                if (dungeon_.hasLineOfSight(e.pos, goalPos)) return normalize(goalPos - e.pos);
+                return dungeon_.findPathStep(e.pos, goalPos);
             };
 
             switch (e.state) {
@@ -2078,7 +2406,7 @@ private:
                                 soundRipples_.push_back({panel.pos, 8.f, 380.f, 0.55f, 0.55f, {255, 58, 52}});
                                 dispatchAlarmSearchers(panel.pos);
                             } else {
-                                const sf::Vector2f nd = normalize(toAl);
+                                const sf::Vector2f nd = smartDir(panel.pos);
                                 faceToward(std::atan2(nd.y, nd.x), 8.f);
                                 dungeon_.moveAndCollide(e.pos, e.halfSize, nd * (e.speed * 1.18f) * dt);
                             }
@@ -2100,11 +2428,11 @@ private:
                     if (!seesPlayer && e.searchingAlarm) {
                         const float distToAlarm = length(e.alarmSitePos - e.pos);
                         if (distToAlarm > 110.f) {
-                            // March toward the alarm site with alert sweeping vision
-                            const sf::Vector2f toSite = normalize(e.alarmSitePos - e.pos);
+                            // Route smartly via BFS around walls toward the alarm site!
+                            const sf::Vector2f toSite = smartDir(e.alarmSitePos);
                             const float sweep = std::sin(e.animTime * 3.8f) * 0.42f;
                             faceToward(std::atan2(toSite.y, toSite.x) + sweep, 5.5f);
-                            dungeon_.moveAndCollide(e.pos, e.halfSize, toSite * (e.speed * 0.92f) * dt);
+                            dungeon_.moveAndCollide(e.pos, e.halfSize, toSite * (e.speed * 0.96f) * dt);
                         } else {
                             // Reached alarm site -> sweep nearby floor spots actively searching for player!
                             e.searchTimer -= dt;
@@ -2120,9 +2448,9 @@ private:
                             }
                             const sf::Vector2f toP = e.investigatePos - e.pos;
                             if (length(toP) > 16.f) {
-                                const sf::Vector2f nd = normalize(toP);
+                                const sf::Vector2f nd = smartDir(e.investigatePos);
                                 faceToward(std::atan2(nd.y, nd.x) + std::sin(e.animTime * 4.5f) * 0.35f, 5.2f);
-                                dungeon_.moveAndCollide(e.pos, e.halfSize, nd * (e.speed * 0.68f) * dt);
+                                dungeon_.moveAndCollide(e.pos, e.halfSize, nd * (e.speed * 0.72f) * dt);
                             } else {
                                 // Stand and scan left/right with vision cone!
                                 e.facingAngle += std::sin(e.animTime * 3.2f) * 1.9f * dt;
@@ -2135,10 +2463,10 @@ private:
                             }
                         }
                     } else if (!seesPlayer && e.investigating) {
-                        const sf::Vector2f toInv = normalize(e.investigatePos - e.pos);
+                        const sf::Vector2f toInv = smartDir(e.investigatePos);
                         if (length(toInv) > 0.1f) {
-                            faceToward(std::atan2(toInv.y, toInv.x), 4.8f);
-                            dungeon_.moveAndCollide(e.pos, e.halfSize, toInv * (e.speed * 0.72f * lockdownSpeed) * dt);
+                            faceToward(std::atan2(toInv.y, toInv.x), 5.2f);
+                            dungeon_.moveAndCollide(e.pos, e.halfSize, toInv * (e.speed * 0.80f * lockdownSpeed) * dt);
                         }
                     } else if (!seesPlayer) {
                         e.stateTimer -= dt;
@@ -2233,6 +2561,38 @@ private:
         }
 
         for (auto& s : summoned) enemies_.push_back(std::move(s));
+
+        // Clean up enemies slain by Fire Sword / Blaze Arrow burn DOT
+        for (auto it = enemies_.begin(); it != enemies_.end();) {
+            if ((*it)->hp <= 0) {
+                onEnemyKilled(**it);
+                it = enemies_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
+        // Awakening Unlit Knight Statues hook (rise as Knight Sentinels on Lockdown or close lit ambush!)
+        for (auto& f : dungeon_.furniture) {
+            if (f.kind != FurnitureKind::KnightStatue || f.awakened) continue;
+            const float d = length(player_.pos - f.pos);
+            const bool nearPlayer = (d < 120.f);
+            f.awakenGlow = std::clamp(f.awakenGlow + dt * (nearPlayer ? 2.4f : -1.8f), 0.f, 1.f);
+            if (f.canAwaken && enemies_.size() < 12 &&
+                ((hauntAlert_ >= 3 && d < 170.f) || (d < 84.f && player_.lightExposure > 0.55f))) {
+                f.awakened = true;
+                auto k = createEnemy(EnemyKind::Brute, f.pos, false);
+                k->alerted = true;
+                k->suspicion = 1.f;
+                k->investigatePos = player_.pos;
+                k->investigateTimer = 6.f;
+                enemies_.push_back(std::move(k));
+                audio_.play(Sfx::BossRoar, 62.f, 1.35f);
+                shockwaves_.push_back({f.pos, 6.f, 64.f, 0.34f, 0.34f, {255, 86, 62}});
+                spawnBurst(f.pos, {204, 198, 214}, 18, 130.f, false);
+                addFloat("THE ARMOR AWAKENS!", f.pos + sf::Vector2f{0.f, -32.f}, {255, 118, 72}, 15);
+            }
+        }
     }
 
     void performEnemyAttack(Enemy& e) {
@@ -2326,16 +2686,41 @@ private:
                         Enemy& e = **eit;
                         if (intersects(r, e.bounds())) {
                             const bool stealth = (!e.alerted && e.kind != EnemyKind::Warden);
-                            const bool isFar = (traveled > it->optRange);
+                            const bool isFar = (traveled > it->optRange && it->arrowClass != 1);
                             float falloff = 1.f;
                             if (isFar) {
                                 const float u = std::clamp((traveled - it->optRange) / std::max(1.f, it->maxRange - it->optRange), 0.f, 1.f);
-                                falloff = 1.f - u * 0.65f; // smooth falloff down to 35% dmg
+                                falloff = 1.f - u * 0.55f;
                             }
-                            const int dmg = std::max(1, static_cast<int>(it->damage * falloff * (stealth ? 2.2f : 1.0f)));
+                            const float stealthMult = (it->arrowClass == 0) ? 3.0f : 2.2f; // Whisper excels in stealth!
+                            const int dmg = std::max(1, static_cast<int>(it->damage * falloff * (stealth ? stealthMult : 1.0f)));
                             e.hp -= dmg;
                             e.flashTimer = 0.14f;
                             e.hurtTimer = e.kind == EnemyKind::Warden ? 0.06f : 0.18f;
+                            // Unique Arrow Class Traits!
+                            if (it->arrowClass == 2) {
+                                // Voidfang: CHILL & SLOW enemies!
+                                e.chillTimer = 3.2f;
+                                spawnBurst(e.pos, {196, 124, 255}, 9, 105.f, true);
+                                addFloat("CHILLED!", e.pos + sf::Vector2f{0.f, -32.f}, {188, 148, 255}, 12);
+                            } else if (it->arrowClass == 3) {
+                                // Sunfire Blaze: IGNITE + 54px fiery blast splash!
+                                e.burnTimer = 3.5f;
+                                e.burnTick = 0.45f;
+                                shockwaves_.push_back({e.pos, 6.f, 54.f, 0.28f, 0.28f, {255, 138, 42}});
+                                spawnBurst(e.pos, {255, 138, 42}, 16, 145.f, true);
+                                addFloat("BLAZE BLAST!", e.pos + sf::Vector2f{0.f, -32.f}, {255, 162, 56}, 13);
+                                const int splashDmg = std::max(5, static_cast<int>(it->damage * 0.55f));
+                                for (auto& other : enemies_) {
+                                    if (other.get() == &e || other->hp <= 0) continue;
+                                    if (distSq(other->pos, e.pos) <= 54.f * 54.f) {
+                                        other->hp -= splashDmg;
+                                        other->burnTimer = 2.8f;
+                                        other->burnTick = 0.5f;
+                                        other->flashTimer = 0.12f;
+                                    }
+                                }
+                            }
                             e.state = EntityState::Hurt;
                             e.vel = normalize(it->vel) * 145.f;
                             if (!stealth || e.hp > 0) {
@@ -2369,6 +2754,15 @@ private:
                             if (e.hp <= 0) {
                                 onEnemyKilled(e);
                                 eit = enemies_.erase(eit);
+                            }
+                            // Broadhead Piercing arrows continue straight through!
+                            if (it->pierceLeft > 0) {
+                                it->pierceLeft -= 1;
+                                addFloat("PIERCE!", e.pos + sf::Vector2f{0.f, -34.f}, {92, 248, 224}, 12);
+                                it->pos += normalize(it->vel) * 18.f;
+                                consumed = false;
+                                if (eit != enemies_.end()) ++eit;
+                                continue;
                             }
                             consumed = true;
                             break;
@@ -2500,14 +2894,13 @@ private:
                         const auto gi = static_cast<std::size_t>(collector.currentGun % 4);
                         const GunDef gd = getGuns()[gi];
                         if (bestSlot == 0) {
-                            player_.gunReserve[gi] = std::min(gd.maxReserve, player_.gunReserve[gi] + it->value * 2);
+                            player_.gunReserve[gi] = std::min(gd.maxReserve, player_.gunReserve[gi] + it->value * 3);
                             player_.reserveAmmo = player_.gunReserve[gi];
-                            if (player_.gunAmmo[gi] == 0 && player_.reloadTimer <= 0.f) tryReload();
                         } else {
-                            collector.reserveAmmo = std::min(gd.maxReserve, collector.reserveAmmo + it->value * 2);
+                            collector.reserveAmmo = std::min(gd.maxReserve, collector.reserveAmmo + it->value * 3);
                         }
                         audio_.play(Sfx::Ammo, 56.f, rng_.rangeFloat(0.95f, 1.1f));
-                        addFloat("+" + std::to_string(it->value) + " BULLET", collector.pos + sf::Vector2f{0.f, -20.f}, {255, 224, 128}, 13);
+                        addFloat("+" + std::to_string(it->value * 3) + " ARROWS", collector.pos + sf::Vector2f{0.f, -20.f}, {255, 224, 128}, 13);
                         break;
                     }
                     case PickupKind::Key:
@@ -2527,12 +2920,12 @@ private:
 
     static std::vector<UpgradeOption> upgradePool() {
         return {
-            {"HOLLOW POINT", "+6 Gun/Knife Dmg\n& +5% Crit Chance", {255, 118, 72}, 0},
+            {"KEEN EDGE", "+6 Bow/Sword Dmg\n& +5% Crit Chance", {255, 118, 72}, 0},
             {"VITALITY", "+22 Max HP\n& Full Heal", {112, 240, 146}, 1},
-            {"SILENT STEP", "+12% Move Speed\n& -18% Dash CD", {108, 224, 255}, 2},
-            {"COLD STEEL", "+12 Knife Reach\n& +2 Bullets", {255, 212, 68}, 3},
+            {"SHADOW STEP", "+12% Move Speed\n& -18% Dash CD", {108, 224, 255}, 2},
+            {"BLADE MASTER", "+12 Sword Reach\n& +6 Arrows", {255, 212, 68}, 3},
             {"APOTHECARY", "+2 Health Tonics\n& Calm Alarm -1", {248, 108, 152}, 4},
-            {"EXTENDED MAG", "+2 Max Bullets\n& Full Reload", {88, 246, 224}, 5}
+            {"HUNTER QUIVER", "Full Arrows Refill\n& +25 Gold", {88, 246, 224}, 5}
         };
     }
 
@@ -2580,16 +2973,23 @@ private:
             case 2: target.moveSpeed *= 1.12f; target.dashMaxCooldown = std::max(0.45f, target.dashMaxCooldown * 0.82f); break;
             case 3: {
                 target.knifeReach += 12.f;
-                const auto gi = static_cast<std::size_t>(target.currentGun % 4);
-                target.gunAmmo[gi] = std::min(getGuns()[gi].maxMag, target.gunAmmo[gi] + 2);
+                const auto gi = static_cast<std::size_t>(std::clamp(target.currentGun, 0, 3));
+                const GunDef gd = getGuns()[gi];
+                const int tot = std::min(gd.maxMag + gd.maxReserve, target.gunAmmo[gi] + target.gunReserve[gi] + 6);
+                target.gunAmmo[gi] = std::min(gd.maxMag, tot);
+                target.gunReserve[gi] = std::max(0, tot - target.gunAmmo[gi]);
                 target.ammo = target.gunAmmo[gi];
+                target.reserveAmmo = target.gunReserve[gi];
                 break;
             }
             case 4: target.potions += 2; hauntAlert_ = std::max(0, hauntAlert_ - 1); break;
             case 5: {
-                const auto gi = static_cast<std::size_t>(target.currentGun % 4);
-                target.gunAmmo[gi] = getGuns()[gi].maxMag;
-                target.ammo = target.gunAmmo[gi];
+                const auto gi = static_cast<std::size_t>(std::clamp(target.currentGun, 0, 3));
+                const GunDef gd = getGuns()[gi];
+                target.gunAmmo[gi] = gd.maxMag;
+                target.gunReserve[gi] = gd.maxReserve;
+                target.ammo = gd.maxMag;
+                target.reserveAmmo = gd.maxReserve;
                 target.gold += 25;
                 break;
             }
@@ -3076,6 +3476,132 @@ private:
     }
 
     void drawProps() {
+        // 1) Floor-themed Castle Furniture & Ambient Motion (Knights, Clocks, Banners, Tables, Bookshelves, Tombs)
+        for (const auto& f : dungeon_.furniture) {
+            if (f.awakened && f.kind == FurnitureKind::KnightStatue) continue;
+            if (distSq(f.pos, camPos_) > 620.f * 620.f) continue;
+
+            if (f.kind == FurnitureKind::Banner) {
+                const float sway = std::sin(globalTime_ * 2.2f + f.phase) * 4.5f;
+                sf::Sprite sp(assets_.bannerTex);
+                sp.setOrigin({8.f, 2.f});
+                sp.setPosition(f.pos + sf::Vector2f{0.f, -18.f});
+                sp.setRotation(sf::degrees(sway));
+                window_.draw(sp);
+                continue;
+            }
+            if (f.kind == FurnitureKind::KnightStatue) {
+                sf::CircleShape sh(11.f);
+                sh.setScale({1.1f, 0.42f});
+                sh.setOrigin({11.f, 11.f});
+                sh.setPosition(f.pos + sf::Vector2f{0.f, 12.f});
+                sh.setFillColor({0, 0, 0, 110});
+                window_.draw(sh);
+                sf::Sprite sp(assets_.knightStatueTex);
+                sp.setOrigin({12.f, 22.f});
+                sp.setPosition(f.pos);
+                window_.draw(sp);
+                // Animated flickering visor eyes (amber when close, crimson if about to awaken!)
+                if (f.awakenGlow > 0.05f || hauntAlert_ >= 3) {
+                    const float flick = 0.65f + 0.35f * std::sin(globalTime_ * 9.f + f.phase);
+                    const sf::Color eyeCol = f.canAwaken
+                        ? sf::Color{255, 68, 52, static_cast<std::uint8_t>(220.f * std::max(f.awakenGlow, hauntAlert_ >= 3 ? 0.9f : 0.f) * flick)}
+                        : sf::Color{255, 198, 86, static_cast<std::uint8_t>(160.f * f.awakenGlow * flick)};
+                    sf::RectangleShape visor({6.f, 2.f});
+                    visor.setOrigin({3.f, 1.f});
+                    visor.setPosition(f.pos + sf::Vector2f{0.f, -14.f});
+                    visor.setFillColor(eyeCol);
+                    window_.draw(visor, sf::RenderStates(sf::BlendAdd));
+                }
+                continue;
+            }
+            if (f.kind == FurnitureKind::GrandClock) {
+                sf::Sprite sp(assets_.clockTex);
+                sp.setOrigin({9.f, 20.f});
+                sp.setPosition(f.pos);
+                window_.draw(sp);
+                // Live swinging brass pendulum!
+                const float swing = std::sin(globalTime_ * 3.14f + f.phase) * 2.2f;
+                sf::RectangleShape rod({1.f, 8.f});
+                rod.setPosition(f.pos + sf::Vector2f{-0.5f, -5.f});
+                rod.setRotation(sf::degrees(swing * 8.f));
+                rod.setFillColor({218, 178, 82});
+                window_.draw(rod);
+                sf::CircleShape bob(2.f);
+                bob.setOrigin({2.f, 2.f});
+                bob.setPosition(f.pos + sf::Vector2f{swing, 3.f});
+                bob.setFillColor({255, 224, 112});
+                window_.draw(bob);
+                continue;
+            }
+            if (f.kind == FurnitureKind::Table) {
+                sf::Sprite sp(assets_.tableTex);
+                sp.setOrigin({16.f, 10.f});
+                sp.setPosition(f.pos);
+                window_.draw(sp);
+                // Flickering table candle flame!
+                const float flick = 2.6f + std::sin(globalTime_ * 14.f + f.phase) * 0.7f;
+                sf::CircleShape fl(flick);
+                fl.setOrigin({flick, flick});
+                fl.setPosition(f.pos + sf::Vector2f{0.f, -9.f});
+                fl.setFillColor({255, 206, 98, 220});
+                window_.draw(fl, sf::RenderStates(sf::BlendAdd));
+                continue;
+            }
+            const sf::Texture& ft = (f.kind == FurnitureKind::Bookshelf) ? assets_.bookshelfTex : assets_.sarcophagusTex;
+            sf::Sprite sp(ft);
+            const auto fsz = ft.getSize();
+            sp.setOrigin({fsz.x * 0.5f, fsz.y * 0.5f});
+            sp.setPosition(f.pos);
+            window_.draw(sp);
+        }
+
+        // 2) Glowing Manor Lore Chronicle Notes ([E] to read story!)
+        const Player& localForLore = localOp();
+        for (const auto& ln : dungeon_.loreNotes) {
+            if (ln.read) continue;
+            const float bob = std::sin(globalTime_ * 3.5f) * 2.5f;
+            sf::CircleShape glow(11.f);
+            glow.setOrigin({11.f, 11.f});
+            glow.setPosition(ln.pos + sf::Vector2f{0.f, bob});
+            glow.setFillColor({255, 214, 112, 65});
+            window_.draw(glow, sf::RenderStates(sf::BlendAdd));
+            sf::Sprite sp(assets_.loreNoteTex);
+            sp.setOrigin({8.f, 8.f});
+            sp.setPosition(ln.pos + sf::Vector2f{0.f, bob});
+            window_.draw(sp);
+            if (distSq(localForLore.pos, ln.pos) < 56.f * 56.f) {
+                drawWorldText("[E] READ LORE", ln.pos + sf::Vector2f{0.f, -20.f}, {255, 232, 128}, 11);
+            }
+        }
+
+        // Glowing Elemental / Magic Sword Pedestals!
+        for (const auto& swp : dungeon_.swordPickups) {
+            if (swp.collected) continue;
+            const auto sid = static_cast<std::size_t>(std::clamp<int>(swp.swordId, 1, 4));
+            const SwordDef sw = getSwords()[sid];
+            const float bob = std::sin(globalTime_ * 3.8f + swp.pos.x * 0.05f) * 3.5f;
+            sf::CircleShape halo(16.f + std::sin(globalTime_ * 4.5f) * 2.5f);
+            halo.setOrigin({halo.getRadius(), halo.getRadius()});
+            halo.setPosition(swp.pos);
+            halo.setFillColor({sw.arcColor.r, sw.arcColor.g, sw.arcColor.b, 65});
+            halo.setOutlineThickness(1.5f);
+            halo.setOutlineColor({sw.arcColor.r, sw.arcColor.g, sw.arcColor.b, 175});
+            window_.draw(halo, sf::RenderStates(sf::BlendAdd));
+
+            sf::Sprite sp(assets_.swordTexSet[sid]);
+            const auto sz = assets_.swordTexSet[sid].getSize();
+            sp.setOrigin({sz.x * 0.5f, sz.y * 0.5f});
+            sp.setPosition(swp.pos + sf::Vector2f{0.f, -6.f + bob});
+            sp.setRotation(sf::degrees(-38.f + std::sin(globalTime_ * 2.2f) * 6.f));
+            sp.setScale({1.22f, 1.22f});
+            window_.draw(sp);
+
+            if (distSq(localForLore.pos, swp.pos) < 62.f * 62.f) {
+                drawWorldText("[E] TAKE " + sw.name, swp.pos + sf::Vector2f{0.f, -26.f}, sw.arcColor, 12);
+            }
+        }
+
         for (const auto& c : dungeon_.crates) {
             if (c.broken) continue;
             sf::CircleShape sh(10.f);
@@ -3267,129 +3793,186 @@ private:
                       3.2f, 0.34f, {196, 178, 128, 185}, false);
     }
 
+    void toggleWeaponMode() {
+        Player& me = localOp();
+        me.holdingSword = !me.holdingSword;
+        audio_.play(Sfx::Swap, 50.f, me.holdingSword ? 1.22f : 0.94f, false);
+        if (me.holdingSword) {
+            const auto sw = getSwords()[static_cast<std::size_t>(std::clamp(me.currentSword, 0, 4))];
+            addFloat(sw.name, me.pos + sf::Vector2f{0.f, -30.f}, sw.arcColor, 13);
+        } else {
+            const auto bw = getGuns()[static_cast<std::size_t>(std::clamp(me.currentGun, 0, 3))];
+            addFloat(bw.name, me.pos + sf::Vector2f{0.f, -30.f}, bw.tracerColor, 13);
+        }
+    }
+
     void drawWeaponAndReloadAnim(const Player& p, bool ghost = false) {
-        const bool showKnife = (p.attackTimer > 0.f);
-        const sf::Texture& gtex = assets_.gunTexSet[static_cast<std::size_t>(std::clamp(p.currentGun, 0, 3))];
-        sf::Sprite weapon(showKnife ? assets_.knifeTex : gtex);
-        weapon.setOrigin({showKnife ? 3.f : 5.f, showKnife ? 4.f : static_cast<float>(gtex.getSize().y) * 0.5f});
+        const bool swinging = (p.attackTimer > 0.f);
+        const bool showSword = p.holdingSword || swinging;
+        const auto swi = static_cast<std::size_t>(std::clamp(p.currentSword, 0, 4));
+        const SwordDef sw = getSwords()[swi];
+        const auto bwi = static_cast<std::size_t>(std::clamp(p.currentGun, 0, 3));
+        const sf::Texture& btex = assets_.gunTexSet[bwi];
+        const sf::Texture& stex = assets_.swordTexSet[swi];
 
-        float angleDeg = std::atan2(p.aimDir.y, p.aimDir.x) * (180.f / PI);
-        float kickOffset = showKnife ? 8.f : (7.f - p.recoilKick);
-        sf::Vector2f extraOff{0.f, 0.f};
-
-        const bool reloading = !showKnife && (p.reloadTimer > 0.f && p.reloadDuration > 0.01f);
-        const float ph = reloading ? reloadAnimPhase(p.reloadTimer, p.reloadDuration) : 0.f;
+        const sf::Vector2f aim = (length(p.aimDir) > 0.05f) ? normalize(p.aimDir) : sf::Vector2f{1.f, 0.f};
+        const sf::Vector2f perp{-aim.y, aim.x};
+        const float aimDeg = std::atan2(aim.y, aim.x) * (180.f / PI);
         const float flipSign = p.facingLeft ? -1.f : 1.f;
+        const std::uint8_t ga = ghost ? std::uint8_t{115} : std::uint8_t{255};
 
-        if (reloading) {
-            // 3-phase tactical reload: (1) Mag Out tilt -> (2) Fresh Mag Slide -> (3) Bolt Rack & Lock!
-            if (ph < 0.32f) {
-                const float u = ph / 0.32f;
-                angleDeg += (-42.f * flipSign) * u;
-                extraOff.y += 2.5f * u;
-                kickOffset -= 2.5f * u;
-            } else if (ph < 0.72f) {
-                const float u = (ph - 0.32f) / 0.40f;
-                angleDeg += (-42.f * flipSign) * (1.f - 0.65f * u);
-                extraOff.y += 2.5f * (1.f - 0.5f * u);
-                kickOffset -= 2.0f * (1.f - u);
-            } else {
-                const float u = (ph - 0.72f) / 0.28f;
-                const float rack = std::sin(u * PI);
-                angleDeg += (-14.f * flipSign) * (1.f - u);
-                kickOffset -= 3.8f * rack;
-                extraOff.y += 1.2f * (1.f - u);
+        // Helper: draw armored forearm sleeve + leather gauntleted hand connecting shoulder to grip
+        auto drawArmHand = [&](const sf::Vector2f& shoulder, const sf::Vector2f& hand) {
+            const sf::Vector2f delta = hand - shoulder;
+            const float len = std::max(1.f, length(delta));
+            const float deg = std::atan2(delta.y, delta.x) * (180.f / PI);
+            sf::RectangleShape sleeve({len, 4.2f});
+            sleeve.setOrigin({0.f, 2.1f});
+            sleeve.setPosition(shoulder);
+            sleeve.setRotation(sf::degrees(deg));
+            sleeve.setFillColor({46, 54, 74, ga});
+            sleeve.setOutlineThickness(0.7f);
+            sleeve.setOutlineColor({16, 16, 24, ga});
+            window_.draw(sleeve);
+
+            sf::CircleShape fist(3.1f);
+            fist.setOrigin({3.1f, 3.1f});
+            fist.setPosition(hand);
+            fist.setFillColor({118, 78, 48, ga});
+            fist.setOutlineThickness(0.9f);
+            fist.setOutlineColor({20, 16, 20, ga});
+            window_.draw(fist);
+        };
+
+        if (showSword) {
+            // Sword mode: hand firmly grips hilt, blade sweeps crisply on swing!
+            float swingOffsetDeg = 0.f;
+            float reachDist = 11.f;
+            if (swinging) {
+                const float u = 1.f - std::clamp(p.attackTimer / 0.20f, 0.f, 1.f);
+                swingOffsetDeg = (-55.f + 125.f * u) * flipSign;
+                reachDist = 15.f + std::sin(u * PI) * 5.f;
             }
+            const sf::Vector2f swordHand = p.pos + aim * reachDist + perp * (flipSign * -4.f);
+            const sf::Vector2f frontShoulder = p.pos + sf::Vector2f{flipSign * 4.f, -9.f};
+            const sf::Vector2f backShoulder = p.pos + sf::Vector2f{flipSign * -5.f, -8.f};
+            drawArmHand(backShoulder, p.pos + aim * 4.f + perp * (flipSign * 7.f));
+
+            sf::Sprite sword(stex);
+            sword.setOrigin({6.f, static_cast<float>(stex.getSize().y) * 0.5f});
+            sword.setPosition(swordHand);
+            sword.setRotation(sf::degrees(aimDeg + swingOffsetDeg));
+            sword.setScale({1.16f, p.facingLeft ? -1.16f : 1.16f});
+            sword.setColor({255, 255, 255, ga});
+            window_.draw(sword);
+
+            // Front gauntleted hand OVER sword hilt for crisp grip!
+            drawArmHand(frontShoulder, swordHand);
+
+            // Subtle elemental aura along blade!
+            if (sw.effect != SwordEffect::None && !ghost) {
+                const float rad = swinging ? 12.f : 7.f;
+                sf::CircleShape sa(rad);
+                sa.setOrigin({rad, rad});
+                sa.setPosition(swordHand + aim * 14.f);
+                sa.setFillColor({sw.arcColor.r, sw.arcColor.g, sw.arcColor.b, swinging ? std::uint8_t{95} : std::uint8_t{42}});
+                window_.draw(sa, sf::RenderStates(sf::BlendAdd));
+            }
+            return;
         }
 
-        const sf::Vector2f wPos = p.pos + p.aimDir * kickOffset + extraOff;
-        weapon.setPosition(wPos);
-        weapon.setRotation(sf::degrees(angleDeg));
-        weapon.setScale({1.02f, p.facingLeft ? -1.02f : 1.02f});
-        if (ghost) weapon.setColor({255, 255, 255, 115});
-        window_.draw(weapon);
+        // Bow mode: lead hand holds bow riser, draw hand pulls back bowstring & nocked arrow!
+        const float drawPull = std::clamp(p.recoilKick * 0.55f, 0.f, 4.f);
+        const sf::Vector2f bowPos = p.pos + aim * (13.f - drawPull * 0.5f);
+        const sf::Vector2f frontShoulder = p.pos + sf::Vector2f{flipSign * 5.f, -9.f};
+        const sf::Vector2f backShoulder = p.pos + sf::Vector2f{flipSign * -4.f, -9.f};
+        const sf::Vector2f stringHand = p.pos + aim * (1.5f - drawPull * 0.8f) + perp * (flipSign * -3.5f);
 
-        if (!reloading) return;
+        // Rear draw arm pulling bowstring
+        drawArmHand(backShoulder, stringHand);
 
-        // Fresh magazine sliding upward into the weapon grip during Phase 2 (0.32 -> 0.72)
-        if (ph >= 0.30f && ph <= 0.76f) {
-            const float u = std::clamp((ph - 0.30f) / 0.42f, 0.f, 1.f);
-            const float magDrop = (1.f - u) * 11.f;
-            sf::RectangleShape mag({4.f, 7.f});
-            mag.setOrigin({2.f, 3.5f});
-            mag.setPosition(wPos + sf::Vector2f{flipSign * 4.f, 3.f + magDrop});
-            mag.setRotation(sf::degrees(angleDeg));
-            mag.setFillColor({255, 214, 96, static_cast<std::uint8_t>(200 + 55 * u)});
-            mag.setOutlineThickness(1.f);
-            mag.setOutlineColor({20, 20, 28, 220});
-            window_.draw(mag);
+        // Bow sprite anchored at riser grip
+        sf::Sprite bow(btex);
+        bow.setOrigin({static_cast<float>(btex.getSize().x) * 0.62f, static_cast<float>(btex.getSize().y) * 0.5f});
+        bow.setPosition(bowPos);
+        bow.setRotation(sf::degrees(aimDeg));
+        bow.setScale({1.02f, p.facingLeft ? -1.02f : 1.02f});
+        bow.setColor({255, 255, 255, ga});
+        window_.draw(bow);
+
+        // Nocked feathered arrow connecting stringHand -> bow riser when player has arrows!
+        if ((p.ammo + p.reserveAmmo) > 0 && !ghost) {
+            const sf::Color arrowCol = getGuns()[bwi].tracerColor;
+            sf::RectangleShape shaft({20.f, 1.8f});
+            shaft.setOrigin({12.f, 0.9f});
+            shaft.setPosition(bowPos - aim * 1.f);
+            shaft.setRotation(sf::degrees(aimDeg));
+            shaft.setFillColor({186, 138, 82});
+            window_.draw(shaft);
+
+            sf::ConvexShape tip(3);
+            tip.setPoint(0, {6.f, -2.6f});
+            tip.setPoint(1, {6.f, 2.6f});
+            tip.setPoint(2, {12.5f, 0.f});
+            tip.setPosition(bowPos - aim * 1.f);
+            tip.setRotation(sf::degrees(aimDeg));
+            tip.setFillColor(arrowCol);
+            window_.draw(tip);
         }
 
-        // Metallic bolt-lock glint during Phase 3 (0.76 -> 0.96)
-        if (ph >= 0.76f && ph <= 0.97f) {
-            const float u = std::sin(((ph - 0.76f) / 0.21f) * PI);
-            sf::CircleShape glint(5.5f * u);
-            glint.setOrigin({glint.getRadius(), glint.getRadius()});
-            glint.setPosition(wPos + p.aimDir * 6.f);
-            glint.setFillColor({118, 255, 224, static_cast<std::uint8_t>(210.f * u)});
-            window_.draw(glint, sf::RenderStates(sf::BlendAdd));
-        }
-
-        // Circular radial reload arc around the operative (amber -> cyan when locking!)
-        const sf::Color arcCol = (ph < 0.72f)
-            ? sf::Color{255, 214, 96, 220}
-            : sf::Color{96, 255, 214, 240};
-        constexpr int SEGS = 22;
-        const int drawSegs = std::max(1, static_cast<int>(std::ceil(ph * SEGS)));
-        sf::VertexArray arc(sf::PrimitiveType::TriangleStrip, static_cast<std::size_t>((drawSegs + 1) * 2));
-        constexpr float rIn = 18.f, rOut = 21.5f;
-        for (int i = 0; i <= drawSegs; ++i) {
-            const float frac = std::min(ph, static_cast<float>(i) / static_cast<float>(SEGS));
-            const float a = -PI * 0.5f + frac * (2.f * PI);
-            const sf::Vector2f dir{std::cos(a), std::sin(a)};
-            arc[static_cast<std::size_t>(i * 2)].position = p.pos + dir * rIn;
-            arc[static_cast<std::size_t>(i * 2)].color = arcCol;
-            arc[static_cast<std::size_t>(i * 2 + 1)].position = p.pos + dir * rOut;
-            arc[static_cast<std::size_t>(i * 2 + 1)].color = arcCol;
-        }
-        window_.draw(arc);
-
-        // Compact overhead progress bar
-        sf::RectangleShape rbg({34.f, 5.f});
-        rbg.setOrigin({17.f, 2.5f});
-        rbg.setPosition(p.pos + sf::Vector2f{0.f, -26.f});
-        rbg.setFillColor({16, 16, 24, 215});
-        window_.draw(rbg);
-        sf::RectangleShape rfg({32.f * ph, 3.f});
-        rfg.setPosition(p.pos + sf::Vector2f{-16.f, -27.5f});
-        rfg.setFillColor(arcCol);
-        window_.draw(rfg);
+        // Front gauntleted hand OVER bow riser grip!
+        drawArmHand(frontShoulder, bowPos + aim * 1.5f);
     }
 
     void drawPlayer() {
+        // Slim grounded hero shadow
         sf::CircleShape sh(10.f);
-        sh.setScale({1.1f, 0.48f});
+        sh.setScale({1.15f, 0.44f});
         sh.setOrigin({10.f, 10.f});
-        sh.setPosition(player_.pos + sf::Vector2f{0.f, 11.f});
-        sh.setFillColor({0, 0, 0, 108});
+        sh.setPosition(player_.pos + sf::Vector2f{0.f, 18.f});
+        sh.setFillColor({0, 0, 0, 118});
         window_.draw(sh);
 
         const float bob = (player_.state == EntityState::Walk)
-            ? std::abs(std::sin(player_.animTime * 14.f)) * 2.6f
-            : std::sin(player_.animTime * 3.5f) * 1.1f;
+            ? std::abs(std::sin(player_.animTime * 14.f)) * 2.8f
+            : std::sin(player_.animTime * 3.0f) * 1.1f;
         const float squash = (player_.state == EntityState::Walk)
-            ? std::sin(player_.animTime * 28.f) * 0.04f
+            ? std::sin(player_.animTime * 28.f) * 0.03f
             : 0.f;
 
+        // Sleek narrow trailing crimson scarf ribbon (streams behind neck, NEVER wide/chubby!)
+        const float backX = player_.facingLeft ? 1.f : -1.f;
+        const float wave = std::sin(globalTime_ * 10.5f) * (player_.state == EntityState::Walk ? 4.5f : 2.0f);
+        sf::ConvexShape scarf(4);
+        scarf.setPoint(0, player_.pos + sf::Vector2f{backX * 2.f, -13.f - bob});
+        scarf.setPoint(1, player_.pos + sf::Vector2f{backX * 14.f, -9.f + wave * 0.5f - bob});
+        scarf.setPoint(2, player_.pos + sf::Vector2f{backX * 22.f, -3.f + wave - bob * 0.5f});
+        scarf.setPoint(3, player_.pos + sf::Vector2f{backX * 6.f, -9.f - bob});
+        scarf.setFillColor(player_.sneaking ? sf::Color{126, 28, 42, 180} : sf::Color{186, 36, 52, 232});
+        window_.draw(scarf);
+
+        // Subtle elemental glow around hero when carrying an elemental/magic sword!
+        const auto swi = static_cast<std::size_t>(std::clamp(player_.currentSword, 0, 4));
+        if (swi > 0 && !player_.downed) {
+            const sf::Color ec = getSwords()[swi].arcColor;
+            sf::CircleShape aura(16.f + std::sin(globalTime_ * 4.f) * 2.f);
+            aura.setOrigin({aura.getRadius(), aura.getRadius()});
+            aura.setPosition(player_.pos + sf::Vector2f{0.f, -4.f});
+            aura.setFillColor({ec.r, ec.g, ec.b, 24});
+            window_.draw(aura, sf::RenderStates(sf::BlendAdd));
+        }
+
+        // Sleek, tall, athletic 28x46 dark-fantasy hunter sprite!
         sf::Sprite sp(assets_.playerTex);
-        sp.setOrigin({12.f, 12.f});
-        sp.setPosition(player_.pos + sf::Vector2f{0.f, -bob + (player_.sneaking ? 2.5f : 0.f)});
-        const float crouchY = player_.sneaking ? 0.88f : 1.0f;
-        sp.setScale({(player_.facingLeft ? -1.15f : 1.15f) * (1.f + squash), 1.15f * crouchY * (1.f - squash)});
+        sp.setOrigin({14.f, 27.f});
+        sp.setPosition(player_.pos + sf::Vector2f{0.f, -bob + (player_.sneaking ? 3.0f : 0.f)});
+        const float crouchY = player_.sneaking ? 0.87f : 1.0f;
+        constexpr float HERO_SCALE = 1.06f;
+        sp.setScale({(player_.facingLeft ? -HERO_SCALE : HERO_SCALE) * (1.f + squash), HERO_SCALE * crouchY * (1.f - squash)});
         if (player_.hurtTimer > 0.f) sp.setColor({255, 110, 110});
         else if (player_.invulnTimer > 0.f && static_cast<int>(globalTime_ * 20.f) % 2 == 0) sp.setColor({255, 255, 255, 165});
         else if (player_.sneaking) sp.setColor({150, 198, 204, 215});
-        else if (player_.lightExposure < 0.36f) sp.setColor({178, 194, 214});
+        else if (player_.lightExposure < 0.36f) sp.setColor({182, 198, 218});
         window_.draw(sp);
 
         // Draw carried dead body slung over shoulder when carrying!
@@ -3481,6 +4064,8 @@ private:
             const float scale = (e.kind == EnemyKind::Warden) ? 1.28f : 1.1f;
             sp.setScale({(e.facingLeft ? -scale : scale) * (1.f + squash), scale * (1.f - squash)});
             if (e.flashTimer > 0.f) sp.setColor({255, 255, 255});
+            else if (e.chillTimer > 0.f) sp.setColor({148, 224, 255});
+            else if (e.burnTimer > 0.f) sp.setColor({255, 168, 96});
             else if (e.enraged) sp.setColor({255, 192, 178});
             else if (e.state == EntityState::Attack && !e.didAttackEffect) sp.setColor({255, 168, 128});
             window_.draw(sp);
@@ -3587,34 +4172,65 @@ private:
                 coreLine.append({head, {255, 255, 242, 235}});
                 window_.draw(coreLine, sf::RenderStates(sf::BlendAdd));
 
-                // Cylindrical brass jacket
-                sf::RectangleShape body({8.2f, 3.6f});
-                body.setOrigin({5.2f, 1.8f});
+                // Cylindrical brass jacket -> Detailed Flying Arrow!
+                // Arrow Shaft (dark ash / obsidian / bronze per class)
+                const sf::Color shaftCol = (p.arrowClass == 2) ? sf::Color{76, 56, 112}
+                                         : (p.arrowClass == 3) ? sf::Color{122, 58, 32}
+                                                               : sf::Color{186, 138, 82};
+                sf::RectangleShape body({17.f, 2.0f});
+                body.setOrigin({13.5f, 1.0f});
                 body.setPosition(p.pos);
                 body.setRotation(sf::degrees(angDeg));
-                body.setFillColor({222, 182, 84});
-                body.setOutlineThickness(0.8f);
-                body.setOutlineColor({26, 20, 14});
+                body.setFillColor(shaftCol);
+                body.setOutlineThickness(0.5f);
+                body.setOutlineColor({20, 16, 12});
                 window_.draw(body);
 
-                // Pointed copper FMJ ogive nose
+                // Angled 3-feather Fletching tinted by Arrow Class
+                sf::ConvexShape fletchL(3), fletchR(3);
+                fletchL.setPoint(0, {-13.5f, -0.8f});
+                fletchL.setPoint(1, {-8.0f, -0.8f});
+                fletchL.setPoint(2, {-14.5f, -4.4f});
+                fletchL.setPosition(p.pos);
+                fletchL.setRotation(sf::degrees(angDeg));
+                fletchL.setFillColor(p.color);
+                window_.draw(fletchL);
+
+                fletchR.setPoint(0, {-13.5f, 0.8f});
+                fletchR.setPoint(1, {-8.0f, 0.8f});
+                fletchR.setPoint(2, {-14.5f, 4.4f});
+                fletchR.setPosition(p.pos);
+                fletchR.setRotation(sf::degrees(angDeg));
+                fletchR.setFillColor(p.color);
+                window_.draw(fletchR);
+
+                // Gleaming triangular Broadhead Arrowhead
                 sf::ConvexShape nose(3);
-                nose.setPoint(0, {2.4f, -1.8f});
-                nose.setPoint(1, {2.4f, 1.8f});
-                nose.setPoint(2, {8.0f, 0.f});
+                nose.setPoint(0, {2.8f, -3.2f});
+                nose.setPoint(1, {2.8f, 3.2f});
+                nose.setPoint(2, {10.0f, 0.f});
                 nose.setPosition(p.pos);
                 nose.setRotation(sf::degrees(angDeg));
-                nose.setFillColor({236, 140, 78});
+                nose.setFillColor((p.arrowClass == 3) ? sf::Color{255, 224, 96} : sf::Color{228, 238, 250});
                 nose.setOutlineThickness(0.7f);
                 nose.setOutlineColor({26, 20, 14});
                 window_.draw(nose);
 
+                // Glowing tip spark for special arrow classes (Broadhead, Voidfang, Blaze)
+                if (p.arrowClass > 0) {
+                    sf::CircleShape tipGlow(4.2f);
+                    tipGlow.setOrigin({4.2f, 4.2f});
+                    tipGlow.setPosition(p.pos + fwd * 6.f);
+                    tipGlow.setFillColor({p.color.r, p.color.g, p.color.b, 145});
+                    window_.draw(tipGlow, sf::RenderStates(sf::BlendAdd));
+                }
+
                 // Crisp top-edge specular gleam
-                sf::RectangleShape glint({4.6f, 0.9f});
-                glint.setOrigin({3.4f, 1.15f});
+                sf::RectangleShape glint({5.0f, 0.9f});
+                glint.setOrigin({3.2f, 1.15f});
                 glint.setPosition(p.pos);
                 glint.setRotation(sf::degrees(angDeg));
-                glint.setFillColor({255, 252, 224});
+                glint.setFillColor({255, 252, 238});
                 window_.draw(glint);
             } else {
                 // Spectral enemy projectile (fireball)
@@ -3647,6 +4263,21 @@ private:
             c.a = static_cast<std::uint8_t>(a * 225.f);
             ring.setOutlineColor(c);
             window_.draw(ring, sf::RenderStates(sf::BlendAdd));
+        }
+        // Jagged chain-lightning arcs for Stormreaver Magic Sword!
+        for (const auto& b : bolts_) {
+            const float alpha = std::clamp(b.life / b.maxLife, 0.f, 1.f);
+            const sf::Vector2f d = b.b - b.a;
+            const sf::Vector2f perp = normalize({-d.y, d.x});
+            constexpr int SEGS = 6;
+            sf::VertexArray va(sf::PrimitiveType::LineStrip, SEGS + 1);
+            for (int i = 0; i <= SEGS; ++i) {
+                const float t = static_cast<float>(i) / SEGS;
+                const float jag = (i == 0 || i == SEGS) ? 0.f : std::sin(globalTime_ * 95.f + i * 2.7f) * 10.f;
+                va[static_cast<std::size_t>(i)].position = b.a + d * t + perp * jag;
+                va[static_cast<std::size_t>(i)].color = {b.color.r, b.color.g, b.color.b, static_cast<std::uint8_t>(alpha * 255.f)};
+            }
+            window_.draw(va, sf::RenderStates(sf::BlendAdd));
         }
     }
 
@@ -3811,7 +4442,7 @@ private:
 
         if (dungeon_.stairsUnlocked) {
             target = dungeon_.stairsWorld;
-            col = {96, 236, 255};
+            col = {96, 242, 255};
         } else {
             for (const auto& p : pickups_) {
                 if (p.kind == PickupKind::Key) { target = p.pos; break; }
@@ -3830,18 +4461,25 @@ private:
 
         if (!target) return;
         const sf::Vector2f d = *target - player_.pos;
-        if (length(d) < 150.f) return;
+        if (length(d) < 140.f) return;
 
         const sf::Vector2f dir = normalize(d);
-        const sf::Vector2f markerPos = player_.pos + dir * 48.f;
-        sf::CircleShape arrow(6.f, 3);
-        arrow.setOrigin({6.f, 6.f});
-        arrow.setPosition(markerPos);
-        arrow.setRotation(sf::degrees(std::atan2(dir.y, dir.x) * (180.f / PI) + 90.f));
-        arrow.setFillColor({col.r, col.g, col.b, 220});
-        arrow.setOutlineThickness(1.f);
-        arrow.setOutlineColor({20, 16, 24});
-        window_.draw(arrow);
+        const float angDeg = std::atan2(dir.y, dir.x) * (180.f / PI);
+        const float pulse = std::sin(globalTime_ * 5.5f) * 2.f;
+        const sf::Vector2f markerPos = player_.pos + dir * (40.f + pulse);
+
+        // Compact single Boomerang Chevron Arrow (small, sleek, clear direction!)
+        sf::ConvexShape boom(4);
+        boom.setPoint(0, {7.5f, 0.f});   // Sharp forward tip
+        boom.setPoint(1, {-4.8f, -5.8f}); // Left swept wing
+        boom.setPoint(2, {-1.2f, 0.f});   // Notched inner tail
+        boom.setPoint(3, {-4.8f, 5.8f});  // Right swept wing
+        boom.setPosition(markerPos);
+        boom.setRotation(sf::degrees(angDeg));
+        boom.setFillColor({col.r, col.g, col.b, 235});
+        boom.setOutlineThickness(1.0f);
+        boom.setOutlineColor({16, 14, 24});
+        window_.draw(boom);
     }
 
     void drawCrosshair() {
@@ -4016,8 +4654,8 @@ private:
                    "  GOLD " + std::to_string(local.gold),
                    {barX, barY + 74.f}, {255, 224, 128}, 14);
 
-        // Bottom-left pixel-icon quick bar (Potions, Bombs, Active Gun + Ammo, Key, Light-Gem Eye, Armory hint)
-        sf::RectangleShape slot({546.f, 44.f});
+        // Bottom-left pixel-icon quick bar (Potions, Bombs, Active Bow+Arrows, Equipped Sword, Key, Light-Gem, Shop)
+        sf::RectangleShape slot({688.f, 44.f});
         slot.setPosition({16.f, static_cast<float>(WIN_H - 60)});
         slot.setFillColor({14, 14, 22, 208});
         slot.setOutlineThickness(2.f);
@@ -4036,22 +4674,30 @@ private:
         window_.draw(bombIcon);
         drawUiText("[G]" + std::to_string(local.bombs), {114.f, static_cast<float>(WIN_H - 46)}, {255, 168, 92}, 13);
 
-        const GunDef activeGun = getGuns()[static_cast<std::size_t>(local.currentGun % 4)];
-        const int curAmmo = (net_.role == NetRole::Client) ? local.ammo : player_.gunAmmo[static_cast<std::size_t>(player_.currentGun)];
-        const int curReserve = (net_.role == NetRole::Client) ? local.reserveAmmo : player_.gunReserve[static_cast<std::size_t>(player_.currentGun)];
-        const bool isReloading = local.reloadTimer > 0.f;
+        const GunDef activeGun = getGuns()[static_cast<std::size_t>(std::clamp(local.currentGun, 0, 3))];
+        const int curTotalArrows = (net_.role == NetRole::Client)
+            ? (local.ammo + local.reserveAmmo)
+            : (player_.gunAmmo[static_cast<std::size_t>(player_.currentGun)] + player_.gunReserve[static_cast<std::size_t>(player_.currentGun)]);
         sf::Sprite ammoIcon(assets_.ammoTex);
         ammoIcon.setPosition({154.f, static_cast<float>(WIN_H - 50)});
         ammoIcon.setScale({1.35f, 1.35f});
         window_.draw(ammoIcon);
-        const std::string ammoTxt = isReloading
-            ? ("RELOADING... " + activeGun.name)
-            : (std::to_string(curAmmo) + "/" + std::to_string(activeGun.maxMag) + " (" + std::to_string(curReserve) + ") [R] " + activeGun.name);
+        const std::string ammoTxt = std::to_string(curTotalArrows) + " " + activeGun.arrowName + "  [" + activeGun.name + "]";
         drawUiText(ammoTxt, {178.f, static_cast<float>(WIN_H - 46)},
-                   isReloading ? sf::Color{255, 214, 96} : (curAmmo == 0 ? sf::Color{255, 92, 82} : sf::Color{255, 224, 128}), 11);
+                   curTotalArrows == 0 ? sf::Color{255, 92, 82}
+                   : (local.holdingSword ? sf::Color{140, 148, 168} : activeGun.tracerColor), 11);
+
+        const auto activeSwi = static_cast<std::size_t>(std::clamp(local.currentSword, 0, 4));
+        const SwordDef activeSw = getSwords()[activeSwi];
+        sf::Sprite swIcon(assets_.swordTexSet[activeSwi]);
+        swIcon.setPosition({358.f, static_cast<float>(WIN_H - 46)});
+        swIcon.setScale({0.95f, 0.95f});
+        window_.draw(swIcon);
+        drawUiText((local.holdingSword ? "* " : "") + activeSw.name, {392.f, static_cast<float>(WIN_H - 46)},
+                   local.holdingSword ? activeSw.arcColor : sf::Color{148, 158, 178}, 11);
 
         sf::Sprite keyIcon(assets_.keyTex);
-        keyIcon.setPosition({340.f, static_cast<float>(WIN_H - 50)});
+        keyIcon.setPosition({488.f, static_cast<float>(WIN_H - 50)});
         keyIcon.setScale({1.2f, 1.2f});
         keyIcon.setColor(local.hasKey ? sf::Color::White : sf::Color{90, 90, 100, 160});
         window_.draw(keyIcon);
@@ -4064,15 +4710,15 @@ private:
                                        : sf::Color{255, 246, 206};
         sf::CircleShape gem(9.f, 4);
         gem.setOrigin({9.f, 9.f});
-        gem.setPosition({380.f, static_cast<float>(WIN_H - 38)});
+        gem.setPosition({526.f, static_cast<float>(WIN_H - 38)});
         gem.setFillColor({gemCol.r, gemCol.g, gemCol.b, static_cast<std::uint8_t>(isHidden ? 130 : 230)});
         gem.setOutlineThickness(2.f);
         gem.setOutlineColor(gemCol);
         window_.draw(gem);
         drawUiText(isHidden ? "SHADOW" : (isDim ? "DIM" : "LIT"),
-                   {396.f, static_cast<float>(WIN_H - 46)}, gemCol, 13);
+                   {542.f, static_cast<float>(WIN_H - 46)}, gemCol, 13);
 
-        drawUiText("[B] SHOP", {468.f, static_cast<float>(WIN_H - 46)}, {118, 242, 255}, 13);
+        drawUiText("[B] SHOP", {616.f, static_cast<float>(WIN_H - 46)}, {118, 242, 255}, 13);
 
         if (player_.carryingBody) {
             drawUiText("CARRYING BODY — [E] CLOSET (+15G) OR DARK SHADOW (+10G)",
@@ -4679,36 +5325,28 @@ private:
         const std::uint16_t act = remoteActionLatch_;
         remoteActionLatch_ = 0;
 
-        if ((act & (1u << 8)) && partner_.reloadTimer <= 0.f && !partner_.carryingBody) {
-            const auto gi = static_cast<std::size_t>(std::clamp(partner_.currentGun, 0, 3));
-            const GunDef gun = getGuns()[gi];
-            if (partner_.ammo < gun.maxMag && partner_.reserveAmmo > 0) {
-                partner_.reloadTimer = gun.reloadTime;
-                partner_.reloadDuration = gun.reloadTime;
-                audio_.play(Sfx::Swap, 46.f, 0.8f);
-            }
+        if ((act & (1u << 8)) && !partner_.carryingBody) {
+            cycleGunFor(partner_, true);
         }
-        if ((act & (1u << 1)) && partner_.reloadTimer <= 0.f && partner_.gunCooldown <= 0.f && !partner_.carryingBody) {
-            if (partner_.ammo <= 0) {
-                const auto gi = static_cast<std::size_t>(std::clamp(partner_.currentGun, 0, 3));
-                if (partner_.reserveAmmo > 0) {
-                    partner_.reloadTimer = getGuns()[gi].reloadTime;
-                    partner_.reloadDuration = getGuns()[gi].reloadTime;
-                    audio_.play(Sfx::Swap, 46.f, 0.8f);
-                } else {
-                    audio_.play(Sfx::EmptyClick, 46.f);
-                }
-                partner_.gunCooldown = 0.28f;
+        if ((act & (1u << 1)) && partner_.gunCooldown <= 0.f && !partner_.carryingBody) {
+            int totalA = partner_.ammo + partner_.reserveAmmo;
+            if (totalA <= 0) {
+                audio_.play(Sfx::EmptyClick, 46.f);
+                partner_.gunCooldown = 0.25f;
             } else {
                 const auto gi = static_cast<std::size_t>(std::clamp(partner_.currentGun, 0, 3));
                 const GunDef gun = getGuns()[gi];
-                partner_.ammo -= 1;
+                totalA -= 1;
+                partner_.ammo = std::min(gun.maxMag, totalA);
+                partner_.reserveAmmo = std::max(0, totalA - partner_.ammo);
                 partner_.gunAmmo[gi] = partner_.ammo;
+                partner_.gunReserve[gi] = partner_.reserveAmmo;
                 partner_.gunCooldown = gun.fireCd;
                 partner_.muzzleFlash = 1.f;
                 const sf::Vector2f spawn = partner_.pos + partner_.aimDir * 14.f;
                 const int baseDmg = std::max(1, static_cast<int>(partner_.attack * gun.dmgMult));
                 const float baseAng = std::atan2(partner_.aimDir.y, partner_.aimDir.x);
+                const int pierce = (gun.arrowClass == 1) ? 2 : 0;
                 for (int p = 0; p < gun.pellets; ++p) {
                     const float off = (gun.pellets > 1)
                         ? (static_cast<float>(p) / static_cast<float>(gun.pellets - 1) - 0.5f) * gun.spread
@@ -4716,33 +5354,38 @@ private:
                     const float a = baseAng + off;
                     const sf::Vector2f dir{std::cos(a), std::sin(a)};
                     projectiles_.push_back({spawn, dir * gun.speed, 3.8f, baseDmg, 1.8f, gun.tracerColor, true,
-                                            spawn, gun.optRange, gun.maxRange});
+                                            spawn, gun.optRange, gun.maxRange, gun.arrowClass, pierce});
                 }
-                audio_.play(partner_.currentGun == 2 ? Sfx::Shotgun : Sfx::SilentShot,
-                            partner_.currentGun == 2 ? 70.f : 48.f, 1.05f);
-                emitSound(partner_.pos, gun.noiseRadius, partner_.currentGun == 2, gun.tracerColor);
+                audio_.play(Sfx::SilentShot, 52.f, 1.05f);
+                emitSound(partner_.pos, gun.noiseRadius, gun.arrowClass == 3, gun.tracerColor);
             }
         }
         if ((act & (1u << 2)) && partner_.knifeCooldown <= 0.f && !partner_.carryingBody) {
-            partner_.knifeCooldown = 0.32f;
-            partner_.attackTimer = 0.16f;
+            partner_.knifeCooldown = 0.30f;
+            partner_.attackTimer = 0.18f;
+            const auto swi = static_cast<std::size_t>(std::clamp(partner_.currentSword, 0, 4));
+            const SwordDef sw = getSwords()[swi];
             const float ang = std::atan2(partner_.aimDir.y, partner_.aimDir.x);
-            slashes_.push_back({partner_.pos, ang, 1.35f, partner_.knifeReach * 0.9f, 0.13f, 0.13f, {140, 246, 228}, false});
+            slashes_.push_back({partner_.pos, ang, 1.48f, (partner_.knifeReach + sw.reachBonus) * 0.92f, 0.15f, 0.15f, sw.arcColor, sw.effect != SwordEffect::None});
             bool hit = false;
             for (auto it = enemies_.begin(); it != enemies_.end();) {
                 Enemy& e = **it;
-                // Slightly forgiving hit radius (72px) for smooth high-ping Wi-Fi backstabs!
-                if (distSq(e.pos, partner_.pos) <= 72.f * 72.f) {
+                // Slightly forgiving hit radius (76px) for smooth high-ping Wi-Fi backstabs!
+                if (distSq(e.pos, partner_.pos) <= 76.f * 76.f) {
                     hit = true;
                     const bool back = isBehindEnemy(partner_.pos, e);
-                    const int dmg = back ? std::max(e.hp, partner_.attack * 4) : std::max(1, static_cast<int>(partner_.attack * 0.95f));
+                    const int dmg = back ? std::max(e.hp, static_cast<int>(partner_.attack * sw.dmgMult * sw.backstabMult))
+                                         : std::max(1, static_cast<int>(partner_.attack * sw.dmgMult));
                     e.hp -= dmg;
                     e.flashTimer = 0.14f;
                     e.alerted = true;
                     e.suspicion = 1.f;
+                    if (sw.effect == SwordEffect::Fire) { e.burnTimer = 3.5f; e.burnTick = 0.45f; }
+                    else if (sw.effect == SwordEffect::Frost) { e.chillTimer = 3.6f; }
+                    else if (sw.effect == SwordEffect::Shadow) { partner_.hp = std::min(partner_.maxHp, partner_.hp + (back ? 10 : 6)); }
                     audio_.play(back ? Sfx::Backstab : Sfx::Hit, 62.f);
                     addFloat(back ? "P2 EXECUTED!" : std::to_string(dmg), e.pos + sf::Vector2f{0.f, -22.f},
-                             back ? sf::Color{92, 255, 224} : sf::Color{255, 214, 148}, back ? 16 : 14);
+                             sw.arcColor, back ? 16 : 14);
                     if (e.hp <= 0) { onEnemyKilled(e); it = enemies_.erase(it); continue; }
                     break;
                 }
@@ -4826,8 +5469,35 @@ private:
                     return;
                 }
             }
-            // 5) Use Healing Shrine (heals P2 + syncs used state to both devices!)
-            for (auto& sh : dungeon_.shrines) {
+            // 5) Take Elemental/Magic Sword pedestal, Lore Note, or Healing Shrine for Partner!
+            for (auto& swp : dungeon_.swordPickups) {
+                if (!swp.collected && distSq(partner_.pos, swp.pos) < 62.f * 62.f) {
+                    swp.collected = true;
+                    const auto sid = static_cast<std::size_t>(std::clamp<int>(swp.swordId, 1, 4));
+                    const auto sw = getSwords()[sid];
+                    partner_.swordUnlocked[sid] = true;
+                    partner_.currentSword = static_cast<int>(sid);
+                    audio_.play(Sfx::Shrine, 70.f, 1.15f);
+                    addFloat("P2 FOUND " + sw.name + "!", swp.pos + sf::Vector2f{0.f, -28.f}, sw.arcColor, 15);
+                    return;
+                }
+            }
+            for (auto& ln : dungeon_.loreNotes) {
+            if (!ln.read && distSq(player_.pos, ln.pos) < 52.f * 52.f) {
+                ln.read = true;
+                player_.gold += 25;
+                player_.xp += 15;
+                audio_.play(Sfx::Key, 58.f, 1.35f);
+                spawnBurst(ln.pos, {255, 224, 148}, 16, 110.f, true);
+                addFloat(Dungeon::loreChapterTitle(ln.chapter), ln.pos + sf::Vector2f{0.f, -34.f}, {255, 224, 112}, 14);
+                addFloat(Dungeon::loreChapterText(ln.chapter), ln.pos + sf::Vector2f{0.f, -18.f}, {238, 228, 206}, 12);
+                reconnectToast_ = std::string(Dungeon::loreChapterTitle(ln.chapter)) + " — " + Dungeon::loreChapterText(ln.chapter);
+                reconnectToastTimer_ = 4.6f;
+                return;
+            }
+        }
+
+        for (auto& sh : dungeon_.shrines) {
                 if (!sh.used && distSq(partner_.pos, sh.pos) < 66.f * 66.f) {
                     sh.used = true;
                     const int heal = std::max(35, partner_.maxHp / 2);
@@ -4876,6 +5546,11 @@ private:
                 (p.gunUnlocked[0] ? 1u : 0u) | (p.gunUnlocked[1] ? 2u : 0u) |
                 (p.gunUnlocked[2] ? 4u : 0u) | (p.gunUnlocked[3] ? 8u : 0u));
             np.carriedKind = static_cast<std::uint8_t>(p.carriedKind);
+            np.currentSword = static_cast<std::uint8_t>(std::clamp(p.currentSword, 0, 4));
+            np.swordMask = static_cast<std::uint8_t>(
+                (p.swordUnlocked[0] ? 1u : 0u) | (p.swordUnlocked[1] ? 2u : 0u) |
+                (p.swordUnlocked[2] ? 4u : 0u) | (p.swordUnlocked[3] ? 8u : 0u) |
+                (p.swordUnlocked[4] ? 16u : 0u));
             return np;
         };
         s.players[0] = packP(player_);
@@ -4914,7 +5589,7 @@ private:
         }
         for (const auto& pr : projectiles_) {
             s.projs.push_back({pr.pos.x, pr.pos.y, pr.vel.x, pr.vel.y,
-                               pr.color.r, pr.color.g, pr.color.b, pr.radius, pr.fromPlayer ? std::uint8_t{1} : std::uint8_t{0}});
+                               pr.color.r, pr.color.g, pr.color.b, pr.radius, pr.fromPlayer ? std::uint8_t{1} : std::uint8_t{0}, pr.arrowClass});
         }
         for (const auto& bm : bombs_) {
             s.bombs.push_back({bm.pos.x, bm.pos.y, bm.fuse});
@@ -4988,27 +5663,13 @@ private:
                 partner_.attackTimer = 0.14f;
                 audio_.play(Sfx::Swing, 58.f, 1.25f, false);
             }
-            if (pendingTouch_.reload && partner_.reloadTimer <= 0.f && !partner_.carryingBody) {
-                const auto gi = static_cast<std::size_t>(std::clamp(partner_.currentGun, 0, 3));
-                const GunDef gun = getGuns()[gi];
-                if (partner_.ammo < gun.maxMag && partner_.reserveAmmo > 0) {
-                    partner_.reloadTimer = gun.reloadTime;
-                    partner_.reloadDuration = gun.reloadTime;
-                    spawnEmptyMagDrop(partner_.pos, partner_.aimDir, partner_.facingLeft);
-                    audio_.play(Sfx::Swap, 54.f, 0.78f, false);
-                }
+            if (pendingTouch_.reload && !partner_.carryingBody) {
+                cycleGun();
             }
             if (pendingTouch_.fire) {
-                if (partner_.ammo > 0 && partner_.reloadTimer <= 0.f) {
+                if ((partner_.ammo + partner_.reserveAmmo) > 0) {
                     partner_.muzzleFlash = 1.f;
                     audio_.play(Sfx::SilentShot, 60.f, 1.05f, false);
-                } else if (partner_.reloadTimer <= 0.f && partner_.reserveAmmo > 0) {
-                    const auto gi = static_cast<std::size_t>(std::clamp(partner_.currentGun, 0, 3));
-                    const GunDef gun = getGuns()[gi];
-                    partner_.reloadTimer = gun.reloadTime;
-                    partner_.reloadDuration = gun.reloadTime;
-                    spawnEmptyMagDrop(partner_.pos, partner_.aimDir, partner_.facingLeft);
-                    audio_.play(Sfx::Swap, 54.f, 0.78f, false);
                 }
             }
         }
@@ -5179,6 +5840,10 @@ private:
                 p.gunUnlocked[gi] = ((np.unlockedMask & (1u << gi)) != 0u);
             }
             p.carriedKind = static_cast<EnemyKind>(np.carriedKind);
+            p.currentSword = std::clamp<int>(np.currentSword, 0, 4);
+            for (std::size_t si = 0; si < 5; ++si) {
+                p.swordUnlocked[si] = ((np.swordMask & (1u << si)) != 0u) || (si == 0);
+            }
         };
         unpackP(player_, s.players[0], false);
         for (int i = 1; i <= MAX_REMOTE_PLAYERS; ++i) {
@@ -5226,7 +5891,8 @@ private:
         projectiles_.clear();
         for (const auto& pr : s.projs) {
             projectiles_.push_back({{pr.x, pr.y}, {pr.vx, pr.vy}, pr.radius, 0, 1.f,
-                                    {pr.colorR, pr.colorG, pr.colorB}, pr.fromPlayer != 0});
+                                    {pr.colorR, pr.colorG, pr.colorB}, pr.fromPlayer != 0,
+                                    {pr.x, pr.y}, 180.f, 320.f, pr.arrowClass});
         }
         bombs_.clear();
         for (const auto& bm : s.bombs) {
@@ -5249,17 +5915,17 @@ private:
 
             const Player& rp = remoteAt(s);
             const sf::Color sc = slotColor(s);
-            sf::CircleShape sh(10.f);
-            sh.setScale({1.1f, 0.48f});
-            sh.setOrigin({10.f, 10.f});
-            sh.setPosition(rp.pos + sf::Vector2f{0.f, 11.f});
-            sh.setFillColor({0, 0, 0, isOfflineGhost ? std::uint8_t{56} : std::uint8_t{108}});
+            sf::CircleShape sh(14.f);
+            sh.setScale({1.15f, 0.44f});
+            sh.setOrigin({14.f, 14.f});
+            sh.setPosition(rp.pos + sf::Vector2f{0.f, 15.f});
+            sh.setFillColor({0, 0, 0, isOfflineGhost ? std::uint8_t{56} : std::uint8_t{120}});
             window_.draw(sh);
 
             sf::Sprite sp(assets_.playerTex);
-            sp.setOrigin({12.f, 12.f});
-            sp.setPosition(rp.pos);
-            sp.setScale({rp.facingLeft ? -1.15f : 1.15f, rp.sneaking ? 1.0f : 1.15f});
+            sp.setOrigin({14.f, 27.f});
+            sp.setPosition(rp.pos + sf::Vector2f{0.f, rp.sneaking ? 3.0f : 0.f});
+            sp.setScale({rp.facingLeft ? -1.06f : 1.06f, rp.sneaking ? 0.92f : 1.06f});
             sp.setColor(isOfflineGhost ? sf::Color{sc.r, sc.g, sc.b, 115} : sc);
             window_.draw(sp);
 
@@ -5363,7 +6029,7 @@ private:
                            "  ·  Noise " + std::to_string(static_cast<int>(guns[i].noiseRadius)),
                            {320.f, y + 24.f}, {204, 212, 232}, 14);
             }
-            drawUiText("PRESS [B] IN-GAME TO BUY GUNS, AMMO, TONICS & BOMBS",
+            drawUiText("PRESS [B] IN-GAME TO BUY BOWS, SWORDS, ARROWS & BOMBS",
                        {WIN_W * 0.5f, 496.f}, {118, 248, 224}, 15, true);
             drawUiText("CLICK / ENTER / ESC TO RETURN", {WIN_W * 0.5f, 534.f}, {255, 214, 96}, 16, true);
             return;
@@ -5575,7 +6241,10 @@ private:
         drawUiText("HOLLOW MANOR", {WIN_W * 0.5f, 128.f}, {236, 178, 86}, static_cast<unsigned>(68 * pulse), true);
         drawUiText("STEALTH  ·  SURVIVAL  ·  CO-OP", {WIN_W * 0.5f, 192.f}, {218, 216, 236}, 17, true);
 
-        const char* labels[] = {"PLAY SOLO", "HOST CO-OP", "JOIN CO-OP", "CONTROLS", "ARMORY GUIDE", "QUIT"};
+        const std::string soloLabel = hasCheckpoint_
+            ? ("CONTINUE (FL " + std::to_string(saveData_.savedFloor) + ")")
+            : "PLAY SOLO";
+        const char* labels[] = {soloLabel.c_str(), "HOST CO-OP", "JOIN CO-OP", "CONTROLS", "ARMORY GUIDE", "QUIT"};
         menuBtnRects_.clear();
         const sf::Vector2i mpx = sf::Mouse::getPosition(window_);
         const sf::Vector2f mp = window_.mapPixelToCoords(mpx, uiView_);
@@ -5604,7 +6273,9 @@ private:
                        sel ? sf::Color{255, 238, 178} : sf::Color{214, 220, 238}, 20, true);
         }
 
-        drawUiText("W/S, Mouse or Touch  ·  Best Floor: " + std::to_string(bestFloor_),
+        drawUiText(hasCheckpoint_
+                       ? ("Saved Boss Checkpoint: Floor " + std::to_string(saveData_.savedFloor) + "  ·  [N] New Run (Fl 1)  ·  Best Floor: " + std::to_string(bestFloor_))
+                       : ("W/S, Mouse or Touch  ·  Best Floor: " + std::to_string(bestFloor_)),
                    {WIN_W * 0.5f, 650.f}, {168, 178, 198}, 15, true);
     }
 
@@ -5644,90 +6315,122 @@ private:
     void drawShopOverlay() {
         const Player& local = localOp();
         sf::RectangleShape dim({static_cast<float>(WIN_W), static_cast<float>(WIN_H)});
-        dim.setFillColor({8, 8, 16, 195});
+        dim.setFillColor({8, 8, 16, 204});
         window_.draw(dim);
 
         drawUiText("MANOR ARMORY   —   GOLD: " + std::to_string(local.gold),
-                   {WIN_W * 0.5f, 108.f}, {255, 224, 96}, 32, true);
-        drawUiText("Tap card / [1]-[7] to buy or equip   ·   Tap outside or [B]/[ESC] to close",
-                   {WIN_W * 0.5f, 148.f}, {198, 212, 232}, 15, true);
+                   {WIN_W * 0.5f, 64.f}, {255, 224, 96}, 30, true);
+        drawUiText("Tap card / [1]-[8] Bows & Swords · [9] Arrows · [0] Tonic · [-] Bomb · [B]/[ESC] Close",
+                   {WIN_W * 0.5f, 98.f}, {198, 212, 232}, 14, true);
 
         shopCardRects_.clear();
         const auto guns = getGuns();
+        const auto swords = getSwords();
 
-        const float cw = 276.f;
-        const float ch = 176.f;
-        const float gx = 28.f;
-        const float gy = 26.f;
-        const float startX = (WIN_W - (cw * 3.f + gx * 2.f)) * 0.5f;
-        const float startY = 196.f;
+        const float cw = 266.f;
+        const float ch = 188.f;
+        const float gx = 20.f;
+        const float startX = (WIN_W - (cw * 4.f + gx * 3.f)) * 0.5f;
+        const float row1Y = 148.f;
+        const float row2Y = 368.f;
 
-        auto drawCard = [&](int idx, const std::string& title, const std::string& desc,
-                            const std::string& status, sf::Color border) {
-            const int col = idx % 3;
-            const int row = idx / 3;
-            const float x = startX + static_cast<float>(col) * (cw + gx);
-            const float y = startY + static_cast<float>(row) * (ch + gy);
-            shopCardRects_.push_back({{x, y}, {cw, ch}});
-
-            sf::RectangleShape card({cw, ch});
-            card.setPosition({x, y});
-            card.setFillColor({20, 20, 32, 244});
-            card.setOutlineThickness(3.f);
-            card.setOutlineColor(border);
-            window_.draw(card);
-
-            drawUiText("[" + std::to_string(idx + 1) + "] " + title, {x + cw * 0.5f, y + 30.f}, {255, 248, 238}, 19, true);
-            if (idx >= 0 && idx < 4) {
-                const sf::Texture& gt = assets_.gunTexSet[static_cast<std::size_t>(idx)];
-                sf::Sprite gs(gt);
-                const auto gsz = gt.getSize();
-                gs.setOrigin({gsz.x * 0.5f, gsz.y * 0.5f});
-                gs.setPosition({x + cw * 0.5f, y + 62.f});
-                gs.setScale({2.6f, 2.6f});
-                window_.draw(gs);
-            }
-            drawUiText(desc, {x + cw * 0.5f, y + (idx < 4 ? 104.f : 92.f)}, {204, 212, 232}, 14, true);
-            drawUiText(status, {x + cw * 0.5f, y + 148.f}, border, 16, true);
-        };
-
+        drawUiText("BOWS & ARROWS (NO RELOAD — each bow has a unique arrow power!)", {WIN_W * 0.5f, 128.f}, {255, 224, 148}, 15, true);
         for (int i = 0; i < 4; ++i) {
             const auto ui = static_cast<std::size_t>(i);
+            const float x = startX + static_cast<float>(i) * (cw + gx);
+            shopCardRects_.push_back({{x, row1Y}, {cw, ch}});
             const bool owned = local.gunUnlocked[ui];
             const bool eq = (local.currentGun == i);
             const bool canBuy = (local.gold >= guns[ui].price);
             const std::string st = eq ? "EQUIPPED"
-                                 : owned ? (net_.role == NetRole::Client ? "EQUIP" : ("EQUIP (" + std::to_string(local.gunAmmo[ui]) + "/" + std::to_string(guns[ui].maxMag) + ")"))
+                                 : owned ? "EQUIP"
                                          : (std::to_string(guns[ui].price) + " GOLD");
             const sf::Color bc = eq ? sf::Color{92, 255, 214}
                                : owned ? sf::Color{118, 218, 255}
                                : canBuy ? sf::Color{255, 214, 72}
                                         : sf::Color{96, 86, 98};
-            drawCard(i, guns[ui].name, guns[ui].desc, st, bc);
+
+            sf::RectangleShape card({cw, ch});
+            card.setPosition({x, row1Y});
+            card.setFillColor({20, 20, 32, 244});
+            card.setOutlineThickness(3.f);
+            card.setOutlineColor(bc);
+            window_.draw(card);
+
+            drawUiText("[" + std::to_string(i + 1) + "] " + guns[ui].name, {x + cw * 0.5f, row1Y + 24.f}, {255, 248, 238}, 17, true);
+            const sf::Texture& bt = assets_.gunTexSet[ui];
+            sf::Sprite bs(bt);
+            const auto bsz = bt.getSize();
+            bs.setOrigin({bsz.x * 0.5f, bsz.y * 0.5f});
+            bs.setPosition({x + cw * 0.5f, row1Y + 70.f});
+            bs.setRotation(sf::degrees(-25.f));
+            bs.setScale({2.1f, 2.1f});
+            window_.draw(bs);
+            drawUiText(guns[ui].arrowName, {x + cw * 0.5f, row1Y + 112.f}, guns[ui].tracerColor, 13, true);
+            drawUiText(guns[ui].desc, {x + cw * 0.5f, row1Y + 138.f}, {204, 212, 232}, 12, true);
+            drawUiText(st, {x + cw * 0.5f, row1Y + 168.f}, bc, 15, true);
         }
 
-        drawCard(4, "AMMO REFILL", "Refill mag + spare\nreserve bullets", "20 GOLD",
-                 local.gold >= 20 ? sf::Color{255, 214, 72} : sf::Color{96, 86, 98});
-        drawCard(5, "HEALTH TONIC", "+1 Tonic [Q]\nHeals 50% Max HP", "30 GOLD",
-                 local.gold >= 30 ? sf::Color{126, 255, 198} : sf::Color{96, 86, 98});
+        drawUiText("ELEMENTAL & MAGIC SWORDS (Also found on dungeon floors!)", {WIN_W * 0.5f, 348.f}, {152, 238, 255}, 15, true);
+        for (int s = 1; s <= 4; ++s) {
+            const auto ui = static_cast<std::size_t>(s);
+            const float x = startX + static_cast<float>(s - 1) * (cw + gx);
+            shopCardRects_.push_back({{x, row2Y}, {cw, ch}});
+            const bool owned = local.swordUnlocked[ui];
+            const bool eq = (local.currentSword == s);
+            const bool canBuy = (local.gold >= swords[ui].price);
+            const std::string st = eq ? "EQUIPPED"
+                                 : owned ? "EQUIP"
+                                         : (std::to_string(swords[ui].price) + " GOLD");
+            const sf::Color bc = eq ? sf::Color{92, 255, 214}
+                               : owned ? swords[ui].arcColor
+                               : canBuy ? sf::Color{255, 214, 72}
+                                        : sf::Color{96, 86, 98};
 
-        // Wide bar for [7] Frag Bomb
-        const float bx = startX;
-        const float by = startY + 2.f * (ch + gy);
-        const float bw = cw * 3.f + gx * 2.f;
-        const float bh = 68.f;
-        shopCardRects_.push_back({{bx, by}, {bw, bh}});
-        const bool canBomb = (local.gold >= 35 && local.bombs < local.maxBombs);
-        sf::RectangleShape bCard({bw, bh});
-        bCard.setPosition({bx, by});
-        bCard.setFillColor({24, 18, 22, 244});
-        bCard.setOutlineThickness(3.f);
-        bCard.setOutlineColor(canBomb ? sf::Color{255, 148, 72} : sf::Color{96, 86, 98});
-        window_.draw(bCard);
-        drawUiText("[7] FRAG BOMB  (" + std::to_string(local.bombs) + "/" + std::to_string(local.maxBombs) +
-                   ")   —   Throw [G], kills enemies/lamps, shoot to detonate early!   —   35 GOLD",
-                   {WIN_W * 0.5f, by + bh * 0.5f},
-                   canBomb ? sf::Color{255, 214, 112} : sf::Color{168, 160, 168}, 16, true);
+            sf::RectangleShape card({cw, ch});
+            card.setPosition({x, row2Y});
+            card.setFillColor({22, 18, 34, 244});
+            card.setOutlineThickness(3.f);
+            card.setOutlineColor(bc);
+            window_.draw(card);
+
+            drawUiText("[" + std::to_string(s + 4) + "] " + swords[ui].name, {x + cw * 0.5f, row2Y + 24.f}, swords[ui].arcColor, 17, true);
+            const sf::Texture& stex = assets_.swordTexSet[ui];
+            sf::Sprite ss(stex);
+            const auto ssz = stex.getSize();
+            ss.setOrigin({ssz.x * 0.5f, ssz.y * 0.5f});
+            ss.setPosition({x + cw * 0.5f, row2Y + 72.f});
+            ss.setRotation(sf::degrees(-18.f));
+            ss.setScale({3.6f, 3.6f});
+            window_.draw(ss);
+            drawUiText(swords[ui].desc, {x + cw * 0.5f, row2Y + 124.f}, {204, 212, 232}, 13, true);
+            drawUiText(st, {x + cw * 0.5f, row2Y + 164.f}, bc, 15, true);
+        }
+
+        // Bottom supply bar: [9] Arrows, [0] Health Tonic, [-] Frag Bomb
+        const float sw = (cw * 4.f + gx * 3.f - gx * 2.f) / 3.f;
+        const float sy = 592.f;
+        const float sh = 74.f;
+        const char* sTitles[3] = {"[9] ARROWS REFILL", "[0] HEALTH TONIC", "[-] FRAG BOMB"};
+        const std::string sDescs[3] = {
+            "Refill quiver + reserve — 20G",
+            "+1 Tonic (50% HP) — 30G",
+            std::to_string(local.bombs) + "/" + std::to_string(local.maxBombs) + " owned — 35G"
+        };
+        const bool sCan[3] = {local.gold >= 20, local.gold >= 30, local.gold >= 35 && local.bombs < local.maxBombs};
+        const sf::Color sCol[3] = {{255, 214, 72}, {126, 255, 198}, {255, 148, 72}};
+        for (int k = 0; k < 3; ++k) {
+            const float x = startX + static_cast<float>(k) * (sw + gx);
+            shopCardRects_.push_back({{x, sy}, {sw, sh}});
+            sf::RectangleShape b({sw, sh});
+            b.setPosition({x, sy});
+            b.setFillColor({22, 18, 28, 244});
+            b.setOutlineThickness(2.5f);
+            b.setOutlineColor(sCan[k] ? sCol[k] : sf::Color{96, 86, 98});
+            window_.draw(b);
+            drawUiText(sTitles[k], {x + sw * 0.5f, sy + 24.f}, sCan[k] ? sCol[k] : sf::Color{168, 160, 168}, 16, true);
+            drawUiText(sDescs[k], {x + sw * 0.5f, sy + 50.f}, {204, 212, 232}, 13, true);
+        }
     }
 
     void goToMainMenu() {
@@ -5911,7 +6614,8 @@ private:
         okBtn.setOutlineThickness(3.f);
         okBtn.setOutlineColor(myReady ? sf::Color{96, 255, 196} : sf::Color{118, 242, 255});
         window_.draw(okBtn);
-        drawUiText(isCoop ? (myReady ? "WAITING FOR SQUAD..." : "OK — READY TO START") : "OK — PLAY AGAIN",
+        drawUiText(isCoop ? (myReady ? "WAITING FOR SQUAD..." : "OK — READY TO START")
+                          : (hasCheckpoint_ ? ("OK — RESPAWN FLOOR " + std::to_string(saveData_.savedFloor)) : "OK — PLAY AGAIN"),
                    {WIN_W * 0.5f, gameOverOkRect_.position.y + gameOverOkRect_.size.y * 0.5f},
                    {255, 250, 240}, 18, true);
         drawUiText("R / ENTER / SPACE / CLICK OK", {WIN_W * 0.5f, WIN_H * 0.74f}, {168, 178, 198}, 14, true);

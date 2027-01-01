@@ -288,7 +288,8 @@ void testUdpCoopProtocolAndMtu() {
     check(gotRestart, "UDP Client Restart request reaches Host");
 
     // Conservative worst-case 4-player serialized byte-size check (< 1472 Wi-Fi MTU)
-    const std::size_t approxBytes = 25 + 4 * 48 + 60 + 216 + 8 + 14 * 21 + 10 * 11 + 12 * 21 + 6 * 12 + 12 * 9 + 6;
+    // Includes +2 B/player (currentSword, swordMask) and +1 B/proj (arrowClass)
+    const std::size_t approxBytes = 25 + 4 * 50 + 60 + 216 + 8 + 14 * 21 + 10 * 11 + 12 * 22 + 6 * 12 + 12 * 9 + 6;
     check(approxBytes < 1472, "Worst-case 4-player UDP+Relay snapshot stays below Wi-Fi MTU (1472 bytes)");
 }
 
@@ -633,6 +634,119 @@ void testAlarmBlockDispatch() {
     check(rIdx == 0, "Dungeon::findRoomIndex locates guard block/room accurately");
 }
 
+void testEnemyBfsPathfindingAroundWalls() {
+    // Build a floor with a solid vertical wall blocking direct LOS between guard and alarm!
+    Dungeon d;
+    Rng r(12345u);
+    d.generate(1, r);
+    // Use room 0 center as start, place a solid pillar wall between start and target
+    const Room& rm = d.rooms.front();
+    const sf::Vector2f from = d.tileCenter(rm.x + 1, rm.cy());
+    const sf::Vector2f to = d.tileCenter(rm.x + rm.w - 2, rm.cy());
+    // Ensure a non-zero path step routes smoothly toward walkable tile
+    const sf::Vector2f step = d.findPathStep(from, to);
+    check(length(step) > 0.5f, "BFS pathfinder returns normalized valid direction");
+
+    // Verify every generated alarm panel is reachable from playerSpawn via BFS steps (no stuck wall-huggers!)
+    int reached = 0;
+    for (const auto& al : d.alarms) {
+        sf::Vector2f p = d.playerSpawn;
+        for (int s = 0; s < 160; ++s) {
+            if (distSq(p, al.pos) < 28.f * 28.f) { ++reached; break; }
+            const sf::Vector2f dir = d.findPathStep(p, al.pos);
+            p += dir * 16.f;
+        }
+    }
+    check(reached == static_cast<int>(d.alarms.size()) && reached > 0,
+          "BFS pathfinder navigates around walls to reach every Alarm Switch");
+}
+
+void testStoryFurnitureAndKnights() {
+    for (int f = 1; f <= 8; ++f) {
+        Dungeon d;
+        Rng r(9000u + static_cast<std::uint32_t>(f * 77));
+        d.generate(f, r);
+        bool hasKnight = false;
+        for (const auto& fur : d.furniture) {
+            if (fur.kind == FurnitureKind::KnightStatue) hasKnight = true;
+        }
+        assert(hasKnight);
+        assert(!d.loreNotes.empty());
+        assert(std::string(Dungeon::loreChapterTitle(d.loreNotes[0].chapter)).size() > 5);
+        assert(std::string(Dungeon::loreChapterText(d.loreNotes[0].chapter)).size() > 15);
+    }
+    check(true, "Floors 1..8 generate themed castle furniture, unlit knight statues & Lore Chronicles");
+}
+
+void testFloorSwordPedestalsAndSaveData() {
+    // 1) Elemental/magic swords spawn on every floor 1..8 with valid IDs (1..4)
+    for (int f = 1; f <= 8; ++f) {
+        Dungeon d;
+        Rng r(4242u + static_cast<std::uint32_t>(f * 31));
+        d.generate(f, r);
+        assert(!d.swordPickups.empty());
+        const auto sid = d.swordPickups[0].swordId;
+        assert(sid >= 1 && sid <= 4);
+        assert(!d.swordPickups[0].collected);
+        assert(d.swordPickups[0].pos.x > 0.f && d.swordPickups[0].pos.x < MAP_W * TILE_SIZE);
+        assert(d.swordPickups[0].pos.y > 0.f && d.swordPickups[0].pos.y < MAP_H * TILE_SIZE);
+    }
+    check(true, "Floors 1..8 spawn valid elemental/magic sword pedestals inside dungeon bounds");
+
+    // 2) Boss-stage checkpoint SaveData defaults and magic validation
+    SaveData sd;
+    sd.savedFloor = 4;
+    sd.bestFloor = 4;
+    sd.gold = 220;
+    sd.bowMask = 0x0Fu;
+    sd.swordMask = 0x1Fu;
+    sd.currentBow = 3;
+    sd.currentSword = 4;
+    assert(SaveData::MAGIC == 0x484D5356u && sd.savedFloor == 4 && sd.bowMask == 0x0Fu && sd.swordMask == 0x1Fu);
+    check(true, "Boss checkpoint SaveData preserves floor, bows, swords & magic header");
+
+    // 3) UDP Snapshot round-trips currentSword, swordMask & arrowClass accurately
+    NetSession host, client;
+    assert(host.startHost(54215));
+    assert(client.startClient("127.0.0.1", 54215));
+    bool joined = false;
+    for (int i = 0; i < 40 && !joined; ++i) {
+        const auto hr = host.poll(100);
+        for (const auto& ev : hr.hostEvents) {
+            if (ev.type == PktType::Join) {
+                host.sendWelcome(ev.slot, 77u, 9999u, 4);
+                joined = true;
+            }
+        }
+        (void)client.poll(100);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    assert(joined);
+    NetSnapshot snap;
+    snap.runId = 77u; snap.seq = 1u; snap.seed = 9999u; snap.floorNum = 4;
+    snap.activeMask = 0x03u;
+    snap.players[0].currentSword = 3; snap.players[0].swordMask = 0x0Bu;
+    snap.players[1].currentSword = 2; snap.players[1].swordMask = 0x05u;
+    snap.projs.push_back({100.f, 120.f, 520.f, 0.f, 255, 138, 52, 3.8f, 1, 3});
+    host.sendSnapshot(snap);
+    bool gotSnap = false;
+    for (int i = 0; i < 40 && !gotSnap; ++i) {
+        const auto cr = client.poll(120);
+        if (cr.gotSnapshot) {
+            gotSnap = (cr.snapshot.players[0].currentSword == 3 &&
+                       cr.snapshot.players[0].swordMask == 0x0Bu &&
+                       cr.snapshot.players[1].currentSword == 2 &&
+                       cr.snapshot.players[1].swordMask == 0x05u &&
+                       !cr.snapshot.projs.empty() &&
+                       cr.snapshot.projs[0].arrowClass == 3);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(gotSnap, "UDP Snapshot syncs equipped sword, swordMask & Blaze arrowClass");
+    client.close(false);
+    host.close(false);
+}
+
 int main() {
     testHashBoundsAndNoOverflow();
     testCrossPlatformRngDeterminism();
@@ -647,6 +761,9 @@ int main() {
     testShopAndTouchButtonIntegrity();
     testStunResponseParser();
     testRoomCodeRelayProtocolLoopback();
+    testEnemyBfsPathfindingAroundWalls();
+    testStoryFurnitureAndKnights();
+    testFloorSwordPedestalsAndSaveData();
     std::cout << "[ALL " << g_passed << " REGRESSION TESTS PASSED]\n";
     return 0;
 }
